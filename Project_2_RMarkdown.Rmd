@@ -113,8 +113,8 @@ Here we will take our MLS housing data from Realtors.com and see how it’s infl
 
 
 ## Question 3
-**How does census average household size influence? The higher the householdRank the higher the household size?**
+**How does census average household size influence where you get a house? The higher the householdRank the higher the household size?**
 
 
 ## Question 4
-**Does average household size and income help determine average listing price or price increase/decrease? Are they even related at all?**
+**Does average household size and income help determine average listing price or price increase/decrease? Are they even related at all? (can we make a decision tree to predict it/ logit)**
