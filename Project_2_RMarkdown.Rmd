@@ -18,6 +18,7 @@ output:
 library(dplyr)
 library(ezids)
 library(ggplot2)
+library(stringr)
 ```
 
 
@@ -33,17 +34,24 @@ options(scientific=T, digits = 3)
 ```{r}
 # Mia's File for the same dataset
 housing = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 1/RDC_Inventory_Core_Metrics_Metro_History(9-18-26).csv", header =TRUE)
-housesizeData = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/average_housesize/ACSDT1Y2024.B25010-Data.csv", header=TRUE)
-incomeData = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/average_income/ACSST1Y2024.S1902-Data.csv", header=TRUE)
-occupancyData = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/number_occupancy/ACSST1Y2024.S2501-Data.csv", header=TRUE)
+
+income2024 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Median_Income_2024/Income2024.csv",skip=1, header=TRUE)
+income2025 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Median_Income_2025/Income2025.csv",skip=1, header=TRUE)
+
+```
+```{r}
+size2024 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Household_size_by_tenure_2024.csv", check.names = FALSE ,header=TRUE)
+names24 =  colnames(size2024)
+
+householdSize2024 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Household_size_by_tenure_2024.csv",skip=2,col.names=names24, header=FALSE)
+
+size2025 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Household_size_by_tenure_2025.csv", check.names = FALSE , header=TRUE)
+names25 =  colnames(size2025)
+
+householdSize2025 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Household_size_by_tenure_2025.csv",skip=2,col.names=names25, header=FALSE)
 
 # Mak's File for the same dataset
 # housing = read.csv("/Users/maktrnka/Documents/RDC_Inventory_Core_Metrics_Metro_History.csv", header = TRUE)
-
-head(housing, n=3)
-str(housesizeData)
-#str(incomeData)
-#str(occupancyData)
 ```
 
 Our data has `r nrow(housing)` observations with `r ncol(housing)` measures. 
@@ -81,12 +89,139 @@ postCOVID_housing[,50] = as.factor(postCOVID_housing[,50]) # year
 #make sure its quality
 quality_housing = subset(postCOVID_housing, quality_flag==0)
 str(quality_housing)
+```
 
-# Project 2 data set
+```{r}
+# Project 2 data set cleaning
+#income
+# only need the first 4 col of the dataset (the rest are too specific for the scope of the question)
+income2024CutCol = income2024[,1:4]
+income2025CutCol = income2025[,1:4]
+
+# add cbsa_code col and rename Geographic.Area.Name to cbsa_title for income2024 and income2025
+income2024CutCol$cbsa_code = substr(income2024CutCol$Geography, nchar(income2024CutCol$Geography) - 5 + 1, nchar(income2024CutCol$Geography)) #income2024
+income2024CutCol$Geographic.Area.Name = substr(income2024CutCol$Geographic.Area.Name,1,nchar(income2024CutCol$Geographic.Area.Name)-11)
+colnames(income2024CutCol)[2] <- "cbsa_title"
+colnames(income2024CutCol)[1] <- "geo_id"
+colnames(income2024CutCol)[3] <- "med_income"
+colnames(income2024CutCol)[4] <- "MOE_income"
+
+income2025CutCol$cbsa_code = substr(income2025CutCol$Geography, nchar(income2025CutCol$Geography) - 5 + 1, nchar(income2025CutCol$Geography)) #income2025
+income2025CutCol$Geographic.Area.Name = substr(income2025CutCol$Geographic.Area.Name,1,nchar(income2025CutCol$Geographic.Area.Name)-11)
+colnames(income2025CutCol)[2] <- "cbsa_title"
+colnames(income2025CutCol)[1] <- "geo_id"
+colnames(income2025CutCol)[3] <- "med_income"
+colnames(income2025CutCol)[4] <- "MOE_income"
+
+# factor all desired cols
+income2024CutCol[,1] = as.factor(income2024CutCol[,1]) # geo_id
+income2024CutCol[,2] = as.factor(income2024CutCol[,2]) # cbsa_title
+income2024CutCol[,5] = as.factor(income2024CutCol[,5]) # cbsa_code
+
+income2025CutCol[,1] = as.factor(income2025CutCol[,1]) # geo_id
+income2025CutCol[,2] = as.factor(income2025CutCol[,2]) # cbsa_title
+income2025CutCol[,5] = as.factor(income2025CutCol[,5]) # cbsa_code
+
+#household size 2024
+colnames(householdSize2024) <- names24  
+householdSize2024 = as.data.frame(t(householdSize2024)) 
+
+householdSize2024 = householdSize2024[2:nrow(householdSize2024),]
+colnames(householdSize2024)[1] <- "Total_occupied"
+colnames(householdSize2024)[2] <- "Owner_occupied"
+colnames(householdSize2024)[3] <- "Renter_occupied"
+
+# 2 separate for margin of error and estimate (we likely wont use margin of error)
+rows <- nrow(householdSize2024)
+
+# extracting odd rows (estimate val) 
+odd_rows <- seq(from = 1, to = nrow(householdSize2024), by = 2)
+even_rows <- seq(from = 2, to = nrow(householdSize2024), by = 2)
+
+# getting data from odd data frame
+houseSize2024_est <- householdSize2024[odd_rows,]
+houseSize2024_moe <- householdSize2024[even_rows,]
+
+
+#household size 2025
+colnames(householdSize2025) <- names25  
+householdSize2025 = as.data.frame(t(householdSize2025)) 
+
+householdSize2025 = householdSize2025[2:nrow(householdSize2025),]
+colnames(householdSize2025)[1] <- "Total_occupied"
+colnames(householdSize2025)[2] <- "Owner_occupied"
+colnames(householdSize2025)[3] <- "Renter_occupied"
+
+# 2 separate for margin of error and estimate (we likely wont use margin of error)
+rows <- nrow(householdSize2025)
+
+# extracting odd rows (estimate val) 
+odd_rows <- seq(from = 1, to = nrow(householdSize2025), by = 2)
+even_rows <- seq(from = 2, to = nrow(householdSize2025), by = 2)
+
+# getting data from odd data frame
+houseSize2025_est <- householdSize2025[odd_rows,]
+houseSize2025_moe <- householdSize2025[even_rows,]
+
+# add cbsa_title and state_ss
+metro_states24 = rownames(houseSize2024_est)
+trimed_rows24 = substr(metro_states24,1,nchar(metro_states24)-21)
+state24 = substr(str_split_i(trimed_rows24, ", ", -1),1,2)
+metros24 = str_split_i(trimed_rows24, ", ", 1)
+houseSize2024_est$cbsa_title = trimed_rows24
+houseSize2024_est$state_ss = state24
+rownames(houseSize2024_est) = NULL
+
+metro_states25 = rownames(houseSize2025_est)
+trimed_rows25 = substr(metro_states25,1,nchar(metro_states25)-21)
+state25 = substr(str_split_i(trimed_rows25, ", ", -1),1,2)
+metros25 = str_split_i(trimed_rows25, ", ", 1)
+houseSize2025_est$cbsa_title = trimed_rows25
+houseSize2025_est$state_ss = state25
+rownames(houseSize2025_est) = NULL
+
+# factor desired columns
+houseSize2024_est$cbsa_title = as.factor(houseSize2024_est$cbsa_title) #cbsa_title
+houseSize2024_est$state_ss = as.factor(houseSize2024_est$state_ss) #state_ss
+
+houseSize2024_est$cbsa_title = as.factor(houseSize2024_est$cbsa_title) #cbsa_title
+houseSize2024_est$state_ss = as.factor(houseSize2024_est$state_ss) #state_ss
+
+# numeric desired columns 
+houseSize2024_est$Renter_occupied = as.numeric(houseSize2024_est$Renter_occupied)
+houseSize2024_est$Owner_occupied = as.numeric(houseSize2024_est$Owner_occupied)
+houseSize2024_est$Total_occupied = as.numeric(houseSize2024_est$Total_occupied)
+
+houseSize2025_est$Renter_occupied = as.numeric(houseSize2025_est$Renter_occupied)
+houseSize2025_est$Owner_occupied = as.numeric(houseSize2025_est$Owner_occupied)
+houseSize2025_est$Total_occupied = as.numeric(houseSize2025_est$Total_occupied)
+```
+```{r}
+
+head(houseSize2024_est,n=10)
+head(houseSize2025_est,n=10)
+
+head(income2024CutCol,n=50)
+head(income2025CutCol,n=50)
+```
+
+```{r}
+#join with our project one data
+h2024 = subset(quality_housing, year_yyyy=="2024")
+h2025 = subset(quality_housing, year_yyyy=="2025")
+
+housingAndSize24 = left_join(h2024,houseSize2024_est,by = join_by(cbsa_title,state_ss))
+housingIncomeSize24 = left_join(housingAndSize24, income2024CutCol, by = join_by(cbsa_code)) #maybe get rid of title
+head(housingIncomeSize24,n=100)
+colnames(housingIncomeSize24)
+
+housingAndSize25 = left_join(h2025,houseSize2025_est,by = join_by(cbsa_title,state_ss))
+housingIncomeSize25 = left_join(housingAndSize25, income2025CutCol, by = join_by(cbsa_code))  #maybe get rid of title
+
 
 ```
 
-Our data has gone from `r nrow(housing)` observations to `r nrow(quality_housing)` after the quality flagging and time constraint being post COVID (June 2023 - August 2026).\
+Our data has gone from `r nrow(h2024)+nrow(h2025)` observations to `r nrow(housingIncomeSize24)+nrow(housingIncomeSize25)` after joining and the additional time constraint to 2024-2025.\
 
 # Basic Summary Stats
 **Exploring a little bit about our data**
@@ -94,14 +229,58 @@ Our data has gone from `r nrow(housing)` observations to `r nrow(quality_housing
 # Project 1 Summary Stats
 #str(quality_housing)
 xkablesummary(quality_housing)
-h2024 = subset(quality_housing, year_yyyy=="2024")
 print(nrow(h2024))
+xkablesummary(quality_housing)
+print(nrow(h2025))
 
 # Project 2 Summary Stats
+xkablesummary(housingIncomeSize24)
+print(nrow(housingIncomeSize24))
+xkablesummary(housingIncomeSize25)
+print(nrow(housingIncomeSize25))
+
 ```
 
+```{r}
+# testing the data difference
+makdata = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/quality_housing_main_clean_2022_2025.csv", header=TRUE)
+h24 = subset(makdata,makdata$year_yyyy=="2024")
+h25 = subset(makdata,makdata$year_yyyy=="2025")
+
+# diff attempt
+
+xkablesummary(h24)
+xkablesummary(h25)
+
+xkablesummary(housingAndSize24)
+xkablesummary(housingAndSize25)
+xkablesummary(housingIncomeSize24)
+xkablesummary(housingIncomeSize25)
+
+housingIncomeSize = rbind(housingIncomeSize24, housingIncomeSize25)
+housingAndSize = rbind(housingAndSize24, housingAndSize25)
+
+housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$Total_occupied))
+housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$Owner_occupied))
+housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$Renter_occupied))
+housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$geo_id))
+housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$cbsa_title.y))
+housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$med_income))
+housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$MOE_income))
+housingIncomeSize_noNA = housingIncomeSize_noNA[,c(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,20,21,22,23,24,25,26,27,28,32,33,34,35,36,37,38,39,40,41,42,43,48,49,50,51,52,53,54,55,56,57)]
+```
+```{r}
+xkablesummary(housingIncomeSize_noNA)
+housingIncomeSize_noNA_final = housingIncomeSize_noNA[,c(1,2,3,4,5,8,11,14,17,18,21,24,27,30,33,36,39,40,41,42,43,44,45,47,48)]
+
+housingIncomeSize_noNA_final$price_increases = ifelse(housingIncomeSize_noNA_final$price_increased_share == 0, 0, 1)
+
+housingIncomeSize_noNA_final$price_increases = as.factor(housingIncomeSize_noNA_final$price_increases)
+
+xkablesummary(housingIncomeSize_noNA_final)
+```
 # How SMART is Our Data
-Here we will take our MLS housing data from Realtors.com and see how it’s influenced by 2024 household census data from data.census.gov separated by metro area in.
+Here we will take our MLS housing data from Realtors.com and see how it’s influenced by 2024 and 2025 household census data from data.census.gov separated by metro area.
 
 ## Question 1
 **Of the attributes (median_sqft, state, metro, householdRank) which has the biggest influence on average listing price?**
@@ -113,8 +292,23 @@ Here we will take our MLS housing data from Realtors.com and see how it’s infl
 
 
 ## Question 3
-**How does census average household size influence where you get a house? The higher the householdRank the higher the household size?**
+**How does census average household size influence number of price reductions? What feature helps determine ?**
+```{r}
 
+```
 
 ## Question 4
-**Does average household size and income help determine average listing price or price increase/decrease? Are they even related at all? (can we make a decision tree to predict it/ logit)**
+**Does average household size and income help determine average listing price or price increase/decrease? Are they even related at all?** \
+
+```{r}
+library("corrplot")
+sapply(housingIncomeSize_noNA_final, is.numeric)
+housingIncome_num = housingIncomeSize_noNA_final[, sapply(housingIncomeSize_noNA_final, is.numeric)] 
+corrplot.mixed(cor(housingIncome_num))
+```
+### Let's make some models
+```{r}
+priceIncLogit1 <- glm(price_increases ~ med_income, data = housingIncomeSize_noNA_final, family = "binomial")
+priceIncLogit2 <- glm(price_increases ~ med_income*Total_occupied, data = housingIncomeSize_noNA_final, family = "binomial")
+priceIncLogit3 <- glm(price_increases ~ med_income*Total_occupied*active_listing_count, data = housingIncomeSize_noNA_final, family = "binomial")
+```
