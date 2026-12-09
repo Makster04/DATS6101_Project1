@@ -14,13 +14,17 @@ output:
 ```{r init, include=F}
 # The package "ezids" (EZ Intro to Data Science) includes some helper functions we developed for the course. 
 # Some of the frequently used functions are loadPkg(), xkabledply(), xkablesummary(), uzscale(), etc.
-# Then load the package in your R session.
 library(dplyr)
 library(ezids)
 library(ggplot2)
 library(stringr)
+library("corrplot")
+library("lattice")
+library(bestglm)
+library(caret)
+library(rpart)
+library(rattle)
 ```
-
 
 ```{r setup, include=FALSE}
 # Some of common RMD options (and the defaults) are: 
@@ -30,7 +34,9 @@ options(scientific=T, digits = 3)
 ```
 
 # A Peak Under the Hood!
+
 **What does our raw unaltered data look like?**
+
 ```{r}
 # Mia's File for the same dataset
 housing = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 1/RDC_Inventory_Core_Metrics_Metro_History(9-18-26).csv", header =TRUE)
@@ -38,8 +44,6 @@ housing = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 1/RDC_Inv
 income2024 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Median_Income_2024/Income2024.csv",skip=1, header=TRUE)
 income2025 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Median_Income_2025/Income2025.csv",skip=1, header=TRUE)
 
-```
-```{r}
 size2024 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/Household_size_by_tenure_2024.csv", check.names = FALSE ,header=TRUE)
 names24 =  colnames(size2024)
 
@@ -54,9 +58,10 @@ householdSize2025 = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project
 # housing = read.csv("/Users/maktrnka/Documents/RDC_Inventory_Core_Metrics_Metro_History.csv", header = TRUE)
 ```
 
-Our data has `r nrow(housing)` observations with `r ncol(housing)` measures. 
+Our census income data has `r nrow(income2024) + nrow(income2025)` observations with `r ncol(income2024) + ncol(income2025)` measures, and for household size our data has `r ncol(householdSize2024) + ncol(householdSize2025)-2` observations with `r nrow(householdSize2024) + nrow(householdSize2025)-2` measures.
 
 # Project Data Sets
+
 **Here are the data sets we will be using in our project. Both the housing data from Project 1, and the cleaned Census data**
 
 ```{r}
@@ -195,8 +200,6 @@ houseSize2024_est$Total_occupied = as.numeric(houseSize2024_est$Total_occupied)
 houseSize2025_est$Renter_occupied = as.numeric(houseSize2025_est$Renter_occupied)
 houseSize2025_est$Owner_occupied = as.numeric(houseSize2025_est$Owner_occupied)
 houseSize2025_est$Total_occupied = as.numeric(houseSize2025_est$Total_occupied)
-```
-```{r}
 
 head(houseSize2024_est,n=10)
 head(houseSize2025_est,n=10)
@@ -211,55 +214,30 @@ h2024 = subset(quality_housing, year_yyyy=="2024")
 h2025 = subset(quality_housing, year_yyyy=="2025")
 
 housingAndSize24 = left_join(h2024,houseSize2024_est,by = join_by(cbsa_title,state_ss))
-housingIncomeSize24 = left_join(housingAndSize24, income2024CutCol, by = join_by(cbsa_code)) #maybe get rid of title
-head(housingIncomeSize24,n=100)
-colnames(housingIncomeSize24)
+housingIncomeSize24 = left_join(housingAndSize24, income2024CutCol, by = join_by(cbsa_code)) 
 
 housingAndSize25 = left_join(h2025,houseSize2025_est,by = join_by(cbsa_title,state_ss))
-housingIncomeSize25 = left_join(housingAndSize25, income2025CutCol, by = join_by(cbsa_code))  #maybe get rid of title
-
-
-```
-
-Our data has gone from `r nrow(h2024)+nrow(h2025)` observations to `r nrow(housingIncomeSize24)+nrow(housingIncomeSize25)` after joining and the additional time constraint to 2024-2025.\
-
-# Basic Summary Stats
-**Exploring a little bit about our data**
-```{r}
-# Project 1 Summary Stats
-#str(quality_housing)
-xkablesummary(quality_housing)
-print(nrow(h2024))
-xkablesummary(quality_housing)
-print(nrow(h2025))
-
-# Project 2 Summary Stats
-xkablesummary(housingIncomeSize24)
-print(nrow(housingIncomeSize24))
-xkablesummary(housingIncomeSize25)
-print(nrow(housingIncomeSize25))
-
-```
-
-```{r}
-# testing the data difference
-makdata = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/quality_housing_main_clean_2022_2025.csv", header=TRUE)
-h24 = subset(makdata,makdata$year_yyyy=="2024")
-h25 = subset(makdata,makdata$year_yyyy=="2025")
-
-# diff attempt
-
-xkablesummary(h24)
-xkablesummary(h25)
-
-xkablesummary(housingAndSize24)
-xkablesummary(housingAndSize25)
-xkablesummary(housingIncomeSize24)
-xkablesummary(housingIncomeSize25)
+housingIncomeSize25 = left_join(housingAndSize25, income2025CutCol, by = join_by(cbsa_code)) 
 
 housingIncomeSize = rbind(housingIncomeSize24, housingIncomeSize25)
-housingAndSize = rbind(housingAndSize24, housingAndSize25)
 
+housingAndSize = rbind(housingAndSize24, housingAndSize25)
+```
+
+```{r}
+# clear the nulls
+xkablesummary(housingAndSize)
+housingAndSize_noNA = housingAndSize
+housingAndSize_noNA = subset(housingAndSize, !is.na(housingAndSize$Total_occupied))
+housingAndSize_noNA = subset(housingAndSize, !is.na(housingAndSize$Owner_occupied))
+housingAndSize_noNA = subset(housingAndSize, !is.na(housingAndSize$Renter_occupied))
+housingAndSize_noNA_final = housingAndSize_noNA[,c(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,20,21,22,23,24,25,26,27,28,32,33,34,35,36,37,38,39,40,41,42,43,47,48,49,50,51,52,53)]
+
+
+xkablesummary(housingAndSize_noNA_final)
+```
+
+```{r}
 housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$Total_occupied))
 housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$Owner_occupied))
 housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$Renter_occupied))
@@ -268,47 +246,381 @@ housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$cbsa
 housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$med_income))
 housingIncomeSize_noNA = subset(housingIncomeSize, !is.na(housingIncomeSize$MOE_income))
 housingIncomeSize_noNA = housingIncomeSize_noNA[,c(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,20,21,22,23,24,25,26,27,28,32,33,34,35,36,37,38,39,40,41,42,43,48,49,50,51,52,53,54,55,56,57)]
-```
-```{r}
+
 xkablesummary(housingIncomeSize_noNA)
 housingIncomeSize_noNA_final = housingIncomeSize_noNA[,c(1,2,3,4,5,8,11,14,17,18,21,24,27,30,33,36,39,40,41,42,43,44,45,47,48)]
 
 housingIncomeSize_noNA_final$price_increases = ifelse(housingIncomeSize_noNA_final$price_increased_share == 0, 0, 1)
 
 housingIncomeSize_noNA_final$price_increases = as.factor(housingIncomeSize_noNA_final$price_increases)
+```
 
+Our data has gone from `r nrow(h2024)+nrow(h2025)` observations to `r nrow(housingIncomeSize24)+nrow(housingIncomeSize25)` after joining and the additional time constraint to 2024-2025.\
+
+# Basic Summary Stats
+
+**Exploring a little bit about our data**
+
+```{r}
+# Project 1 Summary Stats
+#str(quality_housing)
+housing2425 = rbind(h2024, h2025)
+xkablesummary(housing2425)
+print(nrow(housing2425))
+
+# Project 2 Summary Stats
+xkablesummary(housingIncomeSize_noNA_final)
+print(nrow(housingIncomeSize_noNA_final))
+```
+
+```{r}
+# testing the data difference
+makdata = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 2/data/quality_housing_main_clean_2022_2025.csv", header=TRUE)
+h24 = subset(makdata,makdata$year_yyyy=="2024")
+h25 = subset(makdata,makdata$year_yyyy=="2025")
+h2425 = rbind(h24, h25)
+
+xkablesummary(h2425)
 xkablesummary(housingIncomeSize_noNA_final)
 ```
+
 # How SMART is Our Data
+
 Here we will take our MLS housing data from Realtors.com and see how it’s influenced by 2024 and 2025 household census data from data.census.gov separated by metro area.
 
 ## Question 1
+
 **Of the attributes (median_sqft, state, metro, householdRank) which has the biggest influence on average listing price?**
 
-
-
 ## Question 2
-**How does census household income influence where you get a house? The higher the householdRank the higher the household income?** 
 
+**How does census household income influence where you get a house? The higher the householdRank the higher the household income?**
 
 ## Question 3
-**How does census average household size influence number of price reductions? What feature helps determine ?**
-```{r}
 
+**How does census average household size and income influence price reduction share? What feature is associated with price reduction the most?** \
+### Feature Selection
+```{r}
+# subset the data to look at non-closely correlated features
+housingSubset_noRank = housingIncomeSize_noNA_final[,c(5,6,7,8,10,12,13,14,15,16,20,21,22,24,26)]
+# NOTE: 19 year, 18 month, 17 state, 4 household rank, 2 cbsa code
+housingSubset = housingIncomeSize_noNA_final[,c(4,5,6,7,8,10,12,13,14,15,16,20,21,22,24,26)]
+
+xkablesummary(housingSubset_noRank)
+
+housingIncomeSize_num = housingSubset[, sapply(housingSubset, is.numeric)] 
+corrplot.mixed(cor(housingIncomeSize_num))
 ```
+\
+With this correlation plot we can get a quick look at which features we should look at, but rather than just looking lets calculate the top 3 variables to use in our models.\
+
+```{r}
+loadPkg("leaps")
+#This is essentially best fit 
+reg.bestHousing_noRank <- regsubsets(price_reduced_share~. , data = housingSubset_noRank, nvmax = 3 , nbest = 1, method = "backward")  
+
+#The plot will show the Adjust R^2 when using the variables across the bottom
+plot(reg.bestHousing_noRank, scale = "adjr2", main = "Adjusted R^2")
+plot(reg.bestHousing_noRank, scale = "r2", main = "R^2")
+# In the "leaps" package, we can use scale=c("bic","Cp","adjr2","r2")
+plot(reg.bestHousing_noRank, scale = "bic", main = "BIC")
+plot(reg.bestHousing_noRank, scale = "Cp", main = "Cp")
+summary(reg.bestHousing_noRank)
+
+reg.bestHousing <- regsubsets(price_reduced_share~. , data = housingSubset, nvmax = 3 , nbest = 1, method = "backward")  
+
+#The plot will show the Adjust R^2 when using the variables across the bottom
+plot(reg.bestHousing, scale = "adjr2", main = "Adjusted R^2")
+plot(reg.bestHousing, scale = "r2", main = "R^2")
+# In the "leaps" package, we can use scale=c("bic","Cp","adjr2","r2")
+plot(reg.bestHousing, scale = "bic", main = "BIC")
+plot(reg.bestHousing, scale = "Cp", main = "Cp")
+summary(reg.bestHousing)
+```
+
+From the charts the top 3 features clearly are active_listing_count, med_income (median income), and Owner_occupied (or average household size based on people who own their homes).
+
+### Let's Make Some Models
+
+Let's create 3 different linear models based on the backwards step-wise feature selection adding a one term after each. In project 1 there was also a question if HouseholdRank played a role in price increases so just to further explore that let's add a 4th model with HouseholdRank and active_listing_count\
+
+```{r}
+reductionModel1 <- lm(price_reduced_share ~ active_listing_count, data=housingIncomeSize_noNA_final)
+xkabledply(reductionModel1, title = "Price Reduction Model1 Summary")
+summary(reductionModel1)
+```
+\
+**Intercept:**\
+The estimated intercept value is at $b_0 = $ `r unname(reductionModel1$coefficients["(Intercept)"])`.\
+When the independent variables are zero is `r unname(reductionModel1$coefficients["(Intercept)"])` since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.
+
+**Slope Coefficients:** \
+active_listing_count: \
+The estimated coefficient for active_listing_count is at $ b\_0 = $ `r unname(reductionModel1$coefficients["active_listing_count"])`.\
+
+This means that a 1-unit increases active_listing_count is associated with a `r abs(unname(reductionModel1$coefficients["active_listing_count"]))` `r if(unname(reductionModel1$coefficients["active_listing_count"])<0) "decrease" else "increase"` in active_listing_count. \
+
+since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.\
+So we are very confident that active_listing_count has a `r if(unname(reductionModel1$coefficients["active_listing_count"])<0) "negative" else "positive"` relationship with price_reduced_share. \
+
+**Multiple R-squared:** `r summary(reductionModel1)$adj.r.squared*100`% of the variability in price_reduced_share is explained by active_listing_count in linear model 1
+
+
+```{r}
+reductionModel2 <- lm(price_reduced_share ~ active_listing_count + med_income, data=housingIncomeSize_noNA_final)
+xkabledply(reductionModel2, title = "Price Reduction Model2 Summary")
+summary(reductionModel2)
+```
+\
+**Intercept:**\
+The estimated intercept value is at $ b_0 = $ `r unname(reductionModel2$coefficients["(Intercept)"])`.\
+When the independent variables are zero is `r unname(reductionModel2$coefficients["(Intercept)"])` since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.\
+
+**Slope Coefficients:** \
+active_listing_count: \
+The estimated coefficient for active_listing_count is at $ b\_0 = $ `r unname(reductionModel2$coefficients["active_listing_count"])`.\
+
+This means that a 1-unit increases active_listing_count is associated with a `r abs(unname(reductionModel2$coefficients["active_listing_count"]))` `r if(unname(reductionModel2$coefficients["active_listing_count"])<0) "decrease" else "increase"` in active_listing_count. \
+
+since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.\
+So we are very confident that active_listing_count has a `r if(unname(reductionModel2$coefficients["active_listing_count"])<0) "negative" else "positive"` relationship with price_reduced_share. \
+
+med_income: \
+The estimated coefficient for med_income is at $ b\_0 = $ `r unname(reductionModel2$coefficients["med_income"])`.\
+
+This means that a 1-unit increases med_income is associated with a `r abs(unname(reductionModel2$coefficients["med_income"]))` `r if(unname(reductionModel2$coefficients["med_income"])<0) "decrease" else "increase"` in active_listing_count. \
+
+since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.\
+So we are very confident that med_income has a `r if(unname(reductionModel2$coefficients["med_income"])<0) "negative" else "positive"` relationship with price_reduced_share. \
+
+**Multiple R-squared:** `r summary(reductionModel2)$adj.r.squared*100`% of the variability in price_reduced_share is explained by active_listing_count and med_income in linear model 2
+
+```{r}
+reductionModel3 <- lm(price_reduced_share ~ active_listing_count + med_income + Owner_occupied, data=housingIncomeSize_noNA_final)
+xkabledply(reductionModel3, title = "Price Reduction Model3 Summary")
+summary(reductionModel3)
+```
+\
+**Intercept:**\
+The estimated intercept value is at $ b_0 = $ `r unname(reductionModel3$coefficients["(Intercept)"])`.\
+When the independent variables are zero is `r unname(reductionModel3$coefficients["(Intercept)"])` since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.\
+
+**Slope Coefficients:** \
+active_listing_count: \
+The estimated coefficient for active_listing_count is at $ b\_0 = $ `r unname(reductionModel3$coefficients["active_listing_count"])`.\
+
+This means that a 1-unit increases active_listing_count is associated with a `r abs(unname(reductionModel3$coefficients["active_listing_count"]))` `r if(unname(reductionModel3$coefficients["active_listing_count"])<0) "decrease" else "increase"` in active_listing_count. \
+
+since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.\
+So we are very confident that active_listing_count has a `r if(unname(reductionModel3$coefficients["active_listing_count"])<0) "negative" else "positive"` relationship with price_reduced_share. \
+
+med_income: \
+The estimated coefficient for med_income is at $ b_0 = $ `r unname(reductionModel3$coefficients["med_income"])`.\
+
+This means that a 1-unit increases med_income is associated with a `r abs(unname(reductionModel3$coefficients["med_income"]))` `r if(unname(reductionModel3$coefficients["med_income"])<0) "decrease" else "increase"` in med_income \
+
+since $p<2e-16$ we reject the null so $ b_0 \neq 0 $.\
+So we are very confident that med_income has a `r if(unname(reductionModel3$coefficients["med_income"])<0) "negative" else "positive"` relationship with price_reduced_share. \
+
+Owner_occupied: \
+The estimated coefficient for Owner_occupied is at $ b_0 = $ `r unname(reductionModel3$coefficients["Owner_occupied"])`.\
+
+This means that a 1-unit increases Owner_occupied is associated with a `r abs(unname(reductionModel3$coefficients["Owner_occupied"]))` `r if(unname(reductionModel3$coefficients["Owner_occupied"])<0) "decrease" else "increase"` in Owner_occupied \
+
+since $p=0.018$ we reject the null so $ b_0 \neq 0 $.\
+So we are very confident that Owner_occupied has a `r if(unname(reductionModel3$coefficients["Owner_occupied"])<0) "negative" else "positive"` relationship with price_reduced_share. \
+
+**Multiple R-squared:** `r summary(reductionModel3)$adj.r.squared*100`% of the variability in price_reduced_share is explained by active_listing_count, med_income, and Owner_occupied in linear model 3.
+
+```{r}
+reductionModel4 <- lm(price_reduced_share ~ HouseholdRank*active_listing_count, data=housingIncomeSize_noNA_final)
+xkabledply(reductionModel4, title = "Price Reduction Model4 Summary")
+summary(reductionModel4)
+```
+
+**Intercept:**\
+The estimated intercept value is at $ b_0 = $ `r unname(reductionModel4$coefficients["(Intercept)"])`.\
+When the independent variables are zero is `r unname(reductionModel4$coefficients["(Intercept)"])` since $p= 0.56282$ we fail to reject the null so $ b_0 = 0 $.\
+
+**Coefficients:**
+Since there are `r nrow(summary(reductionModel4)$coefficients)` total coefficients so here is a short summary of them. \
+Of the `r nrow(summary(reductionModel4)$coefficients)` total coefficients `r nrow(summary(reductionModel4)$coefficients[summary(reductionModel4)$coefficients[, 4] < 0.05, ])` coefficients p-val are less than 0.05 so we reject and keep these coefficients in the final model. \
+While `r nrow(summary(reductionModel4)$coefficients[summary(reductionModel4)$coefficients[, 4] >= 0.05, ])` are above 0.05 fail to reject and are 0 in the linear model
+
+**Multiple R-squared:** `r summary(reductionModel4)$adj.r.squared*100`% of the variability in price_reduced_share is explained by active_listing_count and  HouseholdRank in linear model 4. 
+
+### Best Model
+Now that we have seen and interperated our models lets se which one is the best
+```{r}
+anova(reductionModel1, reductionModel2, reductionModel3, reductionModel4) -> anovaRes
+xkabledply(anovaRes, title = "ANOVA comparison between the models")
+```
+According to the anova test models 2, 3, and 4 are better than the base model but let's look into the VIF to make sure our variances aren't being inflated 
+```{r}
+# Model 1
+plot(reductionModel1)
+ezids::xkablevif(reductionModel1)
+
+# Model 2
+plot(reductionModel2)
+ezids::xkablevif(reductionModel2)
+
+# Model 3
+plot(reductionModel3)
+ezids::xkablevif(reductionModel3)
+
+# Model 4
+plot(reductionModel4)
+ezids::xkablevif(reductionModel4)
+```
+
+### Model Conclusions
+Based on the VIF of model 4 it is safe to say householdRank causes way too much variability and is  a bad model. So according to our anova and our adjusted r values model 3 is the best model that we have. However since it only explains `r summary(reductionModel3)$adj.r.squared*100`% of our data. This means that there are other factors that we haven't considered outside of the data that contribute to price reduce share. \
+
+```{r}
+x_active = unname(reductionModel3$coefficients["active_listing_count"])
+x_income = unname(reductionModel3$coefficients["med_income"])
+x_occupied = unname(reductionModel3$coefficients["Owner_occupied"])
+```
+**Model Formula: ** $$PriceReducedShare = `r x_active` x_{activeListingCount} + `r x_income` x_{income} + `r x_occupied` x_{income}$$
 
 ## Question 4
-**Does average household size and income help determine average listing price or price increase/decrease? Are they even related at all?** \
+**Does average household size and income help determine if there is a price increase? Are they even related at all?** \
+
+### Feature Selection
+Feature Selection We are going to be using bestglm for this but that requires dataframe altering so lets do that here.\
 
 ```{r}
-library("corrplot")
-sapply(housingIncomeSize_noNA_final, is.numeric)
-housingIncome_num = housingIncomeSize_noNA_final[, sapply(housingIncomeSize_noNA_final, is.numeric)] 
-corrplot.mixed(cor(housingIncome_num))
+# only include wanted variables
+housingSubset_noRank_fs = housingSubset_noRank[,c(1,2,3,4,6,7,8,9,10,11,12,13,14,15)]
+
+# rename target var (price_increases) to y
+housingSubset_noRank_fs <- rename(housingSubset_noRank_fs, y = price_increases)
+
+bestglm(housingSubset_noRank_fs, family = binomial, IC = "AIC", method = "backward", nvmax=3)
+
 ```
+
 ### Let's make some models
+
 ```{r}
-priceIncLogit1 <- glm(price_increases ~ med_income, data = housingIncomeSize_noNA_final, family = "binomial")
-priceIncLogit2 <- glm(price_increases ~ med_income*Total_occupied, data = housingIncomeSize_noNA_final, family = "binomial")
-priceIncLogit3 <- glm(price_increases ~ med_income*Total_occupied*active_listing_count, data = housingIncomeSize_noNA_final, family = "binomial")
+priceIncLogit1 <- glm(price_increases ~ Renter_occupied, data = housingIncomeSize_noNA_final, family = "binomial")
+library(pROC)
+prob=predict(priceIncLogit1, type = "response" )
+housingIncomeSize_noNA_final$prob=prob
+h1 <- roc(price_increases~prob, data=housingIncomeSize_noNA_final)
+summary(priceIncLogit1)
+
+priceIncLogit2 <- glm(price_increases ~ Renter_occupied + total_listing_count, data = housingIncomeSize_noNA_final, family = "binomial")
+prob=predict(priceIncLogit2, type = "response" )
+housingIncomeSize_noNA_final$prob=prob
+h2 <- roc(price_increases~prob, data=housingIncomeSize_noNA_final)
+summary(priceIncLogit2)
+
+priceIncLogit3 <- glm(price_increases ~ Renter_occupied + total_listing_count + new_listing_count, data = housingIncomeSize_noNA_final, family = "binomial")
+prob=predict(priceIncLogit3, type = "response" )
+housingIncomeSize_noNA_final$prob=prob
+h3 <- roc(price_increases~prob, data=housingIncomeSize_noNA_final)
+summary(priceIncLogit3)
+
+
+anova(priceIncLogit1,priceIncLogit2,priceIncLogit3,test='LR')
 ```
+### Best Model
+\
+Let's take a look at how are models stack up in terms of ROC
+```{r}
+# Model 1
+auc(h1) # area-under-curve prefer 0.8 or higher.
+plot(h1)
+
+# Model 2
+auc(h2) # area-under-curve prefer 0.8 or higher.
+plot(h2)
+
+# Model 3
+auc(h3) # area-under-curve prefer 0.8 or higher.
+plot(h3)
+
+x_price = unname(priceIncLogit1$coefficients["price_increases"])
+x_renter = unname(priceIncLogit1$coefficients["Renter_occupied"])
+x_listing = unname(priceIncLogit1$coefficients["total_listing_count"])
+```
+Based on our anova test and our ROC curves we can see that our best model is our 3rd model since the ROC was the highest 0.904 and out model equation is as follows $$PriceIncreases = `r x_price` x_{priceIncreases} + `r x_renter` x_{renterOccupied} + `r x_listing` x_{totalListCount}$$
+
+### Arbor Hour!!
+We want our model to be predictive so let's split our data into training ant test to test our models accuracy
+
+```{r}
+set.seed(42)
+
+# split data with probability 80 and 20
+ind = sample(2,nrow(housingIncomeSize_noNA_final),replace = T,prob = c(0.8,0.2))
+
+#Separating training and testing data
+housingIncomeSize_train <- housingIncomeSize_noNA_final[ind==1,]
+housingIncomeSize_test <- housingIncomeSize_noNA_final[ind==2,]
+```
+
+Now let's fit our model on the training data using the same features in our logisitc regression model.\
+
+```{r}
+priceIncFit <- rpart(price_increases ~ Renter_occupied + total_listing_count + new_listing_count, data=housingIncomeSize_train, method="class", control = list(maxdepth = 4))
+```
+
+```{r, echo = T, fig.dim=c(6,4)}
+library(rpart.plot)
+rpart.plot(priceIncFit)
+```
+
+```{r, include=T}
+X_tr <- housingIncomeSize_train[, !names(housingIncomeSize_train) %in% c("price_increases")] 
+y_tr <- housingIncomeSize_train[, names(housingIncomeSize_train) %in% c("price_increases")]
+X_te <- housingIncomeSize_test[, !names(housingIncomeSize_test) %in% c("price_increases")] 
+y_te <- housingIncomeSize_test[, names(housingIncomeSize_test) %in% c("price_increases")] 
+
+cm_tr = confusionMatrix( predict(priceIncFit,X_tr, type = "class"), reference = y_tr )
+print('Overall: (Train)')
+cm_tr$overall
+print('Class: ')
+cm_tr$byClass
+xkabledply(cm_tr$table, "confusion matrix (training)")
+
+cm_te = confusionMatrix( predict(priceIncFit,X_te, type = "class"), reference = y_te )
+print('Overall: (Test)')
+cm_te$overall
+print('Class: ')
+cm_te$byClass
+xkabledply(cm_te$table, "confusion matrix (test)")
+```
+
+```{r}
+#prune the tree 
+priceIncFit_prune <- prune(priceIncFit, cp = priceIncFit$cptable[2,"CP"])
+# plot the pruned tree 
+fancyRpartPlot(priceIncFit_prune)
+
+cm_tr = confusionMatrix( predict(priceIncFit_prune,X_tr, type = "class"), reference = y_tr )
+print('Overall: (Train)')
+cm_tr$overall
+print('Class: ')
+cm_tr$byClass
+xkabledply(cm_tr$table, "confusion matrix (training)")
+
+
+cm_te = confusionMatrix( predict(priceIncFit_prune,X_te, type = "class"), reference = y_te )
+print('Overall: (Test)')
+cm_te$overall
+print('Class: ')
+cm_te$byClass
+xkabledply(cm_te$table, "confusion matrix (test)")
+unloadPkg("pROC")
+```
+### Model Conclusions
+For this particular question if a Realtor was using our models to identify if there should be price increase based on its listing information a false positive would be more costly for that Realtor since raising it when a similar house wouldn't need to be raised may lead to the house being on the market for longer or not being sold at all, so our model should have a higher precision over recall. Based on our confusion matrices on the test data we can see that the unpruned tree is the better model.
+
+# Limitations
+
+
+# Bibliogrophy
+
