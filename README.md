@@ -18,5 +18,5 @@ Using listing prices across all metro areas from Realtor.com, which sources its 
 ## Contents on this GitHub are the following:
 1. A README file (this current file)
 2. A zip folder containing the raw data used during the project
-3. Rmd file of the summary paper's R code
-4. HTML file of the summary paper
+3. Two Rmd files for the summary paper's R code for Projects 1 and 2
+4. Two HTML files of the summary paper for Projects 1 and 2
