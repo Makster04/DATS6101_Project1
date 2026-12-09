@@ -12,3 +12,11 @@ Contents on this GitHub are the following:
 2. A zip folder containing the raw data used during the project
 3. Rmd file of the summary paper's R code
 4. HTML file of the summary paper
+
+# DATS6101_Project2
+This is where the code for the DATS6101 Project 1 will go
+Using listing prices across all metro areas from Realtor.com, which sources its information from MLS-listed for-sale homes in the USA, and US Census data questions we want to explore are:
+1. Do changes in home size, income, and Pending Ratio track with price growth?
+2. Are larger-home metros more likely to be in higher-income tiers?
+3. (From January 2024 to December 2025) How does census average household size and income influence price reduction share? What feature is associated with price reduction the most?
+4. (From January 2024 to December 2025) Does average household size and income help determine if there is a price increase? Can we use it to predict if there should be one?
