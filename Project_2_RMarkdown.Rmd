@@ -625,3 +625,2459 @@ For this particular question if a Realtor was using our models to identify if th
 
 # Bibliogrophy
 
+
+---
+
+
+---
+title: "Project 2 - Housing and Household Characteristics"
+author: "Mia Alecia Goins, Mak Trnka"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: '3'
+  html_document:
+    code_folding: hide
+    number_sections: false
+    toc: true
+    toc_depth: 3
+    toc_float: true
+params:
+  housing_file: ~/Downloads/quality_housing_main_clean_2022_2025(1).csv
+  income_2022_file: "~/Downloads/ACSST1Y2022.S1903-2026-11-21T194612.xlsx"
+  income_2023_file: "~/Downloads/ACSST1Y2023.S1903-2026-11-21T194550.xlsx"
+  income_2024_file: "~/Downloads/ACSST1Y2024.S1903-2026-11-21T194533.xlsx"
+  income_2025_file: "~/Downloads/ACSST1Y2025.S1903-2026-11-21T194441.xlsx"
+  export_file: ~/Downloads/quality_housing_main_clean_2022_2025_acs_income.csv
+  export_rds: ~/Downloads/quality_housing_main_clean_2022_2025_acs_income.rds
+---
+
+```{r setup, include=FALSE}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(readxl)
+library(knitr)
+library(rpart)
+library(nnet)
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+options(scipen = 999, digits = 3)
+```
+
+# Project Background and Purpose
+
+This project examines metro-level housing prices, square footage, Pending Ratio, and household income.
+
+The housing data come from monthly Realtor.com metro records. Household-income estimates come from annual American Community Survey (ACS) S1903 workbooks.
+
+The project uses these data to investigate two main questions:
+
+1.  Are changes in square footage, real household income, and Pending Ratio associated with listing-price growth?
+2.  Can square footage help identify household-income tiers?
+
+## Background and Project 1 Summary
+
+**Before submitting, add your team's Project 1 summary here.**
+
+Describe the earlier research question, data sources, important findings, and how those findings led to Questions 1 and 2. Include citations for outside research.
+
+# Data Preparation
+
+The Realtor.com data cover January 2022 through June 2025.
+
+Question 1 compares the same month in 2022 and 2025. Question 2 uses the latest available month in 2025.
+
+The ACS income files provide annual estimates in inflation-adjusted dollars. Question 1 converts 2022 income into 2025 dollars before calculating real income growth.
+
+## 1. Import the Housing Data
+
+```{r import-housing}
+# Read the housing CSV file.
+housing_path <- path.expand(params$housing_file)
+
+# Ask the user to select the file if the path does not work.
+if (!file.exists(housing_path)) {
+  housing_path <- file.choose()
+}
+
+housing_original <- read.csv(
+  housing_path,
+  stringsAsFactors = FALSE,
+  check.names = FALSE
+)
+
+# Keep the original Census metro name in a separate column.
+if (!"cbsa_title_census" %in% names(housing_original)) {
+  housing_original$cbsa_title_census <- NA
+}
+
+names(housing_original)[
+  names(housing_original) == "cbsa_title_census"
+] <- "cbsa_title_census_old"
+
+# Convert the date and ID columns.
+housing_original$month_date_yyyymm <- as.Date(
+  substr(as.character(housing_original$month_date_yyyymm), 1, 10)
+)
+
+housing_original$cbsa_code <- as.character(housing_original$cbsa_code)
+
+housing_original$quality_flag <- as.numeric(
+  housing_original$quality_flag
+)
+
+housing_original$year_yyyy <- as.integer(
+  format(housing_original$month_date_yyyymm, "%Y")
+)
+
+# Stop if any dates could not be read.
+if (any(is.na(housing_original$month_date_yyyymm))) {
+  stop("Some housing dates could not be read.")
+}
+```
+
+## 2. Check the Housing Data
+
+```{r housing-quality-counts}
+quality_counts <- as.data.frame(
+  table(housing_original$quality_flag)
+)
+
+names(quality_counts) <- c("quality_flag", "records")
+
+knitr::kable(
+  quality_counts,
+  caption = "Housing Records by Quality Flag"
+)
+```
+
+```{r housing-date-range}
+cat(
+  "Housing data date range:",
+  min(housing_original$month_date_yyyymm),
+  "to",
+  max(housing_original$month_date_yyyymm)
+)
+```
+
+## 3. Import the ACS Income Files
+
+The ACS files contain income estimates for 2022, 2023, 2024, and 2025.
+
+```{r prepare-acs-files}
+# Store the four file paths and their years.
+acs_files <- c(
+  params$income_2022_file,
+  params$income_2023_file,
+  params$income_2024_file,
+  params$income_2025_file
+)
+
+acs_years <- 2022:2025
+
+# Check that all four files exist.
+for (i in 1:length(acs_files)) {
+
+  acs_files[i] <- path.expand(acs_files[i])
+
+  if (!file.exists(acs_files[i])) {
+
+    message("Select the ACS ", acs_years[i], " file.")
+
+    acs_files[i] <- file.choose()
+  }
+}
+```
+
+## 4. Prepare the ACS Metro Names
+
+The metro names need to be standardized so they can match the Realtor.com data.
+
+```{r normalize-metro-names}
+# Make metro names easier to match.
+normalize_cbsa_title <- function(x) {
+
+  x <- tolower(trimws(as.character(x)))
+
+  x <- gsub("\\s+(metro|micro) area$", "", x)
+
+  x <- gsub("[^a-z0-9]", "", x)
+
+  return(x)
+}
+```
+
+## 5. Read the ACS Income Data
+
+The following function reads the median household income estimate from each ACS workbook.
+
+```{r read-acs-files}
+# Read one ACS income file.
+read_s1903_income <- function(file, year) {
+
+  acs <- read_excel(
+    file,
+    sheet = "Data",
+    col_names = FALSE,
+    .name_repair = "minimal"
+  )
+
+  # Find the columns containing each metro's information.
+  geography_columns <- seq(2, ncol(acs), by = 6)
+
+  geography_columns <- geography_columns[
+    geography_columns + 4 <= ncol(acs)
+  ]
+
+  # Get the metro names.
+  geography_titles <- as.character(
+    unlist(acs[1, geography_columns], use.names = FALSE)
+  )
+
+  # Find the row named Households.
+  households_row <- which(
+    trimws(as.character(acs[[1]])) == "Households"
+  )[1]
+
+  if (is.na(households_row)) {
+    stop("Could not find the Households row.")
+  }
+
+  # The median income estimates are in the fifth column of each group.
+  income_columns <- geography_columns + 4
+
+  income_values <- as.character(
+    unlist(acs[households_row, income_columns], use.names = FALSE)
+  )
+
+  income_values <- gsub(",", "", income_values)
+
+  income_values[income_values %in% c("-", "(X)", "")] <- NA
+
+  income_values <- as.numeric(income_values)
+
+  # Combine the metro names and income estimates.
+  income_data <- data.frame(
+    cbsa_title_census = geography_titles,
+    cbsa_key = normalize_cbsa_title(geography_titles),
+    income_source_year = as.integer(year),
+    median_household_income = income_values,
+    income_source = "ACS 1-year Subject Table S1903",
+    income_period = paste0(
+      year,
+      " ACS 1-year estimate; ",
+      year,
+      " inflation-adjusted dollars"
+    ),
+    stringsAsFactors = FALSE
+  )
+
+  # Remove rows without a usable metro name.
+  income_data <- income_data[
+    !is.na(income_data$cbsa_title_census) &
+      income_data$cbsa_key != "",
+  ]
+
+  return(income_data)
+}
+
+# Read and combine all four ACS files.
+income_by_year <- NULL
+
+for (i in 1:length(acs_files)) {
+
+  one_year <- read_s1903_income(
+    acs_files[i],
+    acs_years[i]
+  )
+
+  income_by_year <- rbind(
+    income_by_year,
+    one_year
+  )
+}
+
+# Check for duplicate metro names within each year.
+acs_keys <- paste(
+  income_by_year$income_source_year,
+  income_by_year$cbsa_key,
+  sep = "_"
+)
+
+if (any(duplicated(acs_keys))) {
+  stop("Some ACS metro names are duplicated.")
+}
+```
+
+## 6. Check ACS Income Coverage
+
+```{r acs-income-counts}
+acs_income_counts <- income_by_year %>%
+  group_by(income_source_year, income_period) %>%
+  summarise(
+    ACS_geographies = n(),
+    income_estimates = sum(!is.na(median_household_income)),
+    .groups = "drop"
+  )
+
+knitr::kable(
+  acs_income_counts,
+  caption = "ACS Income Estimates by Year"
+)
+```
+
+## 7. Merge the ACS Income Data with Housing Data
+
+Only records with `quality_flag == 0` from 2022 through 2025 are retained.
+
+```{r merge-income}
+# Keep approved housing records from 2022 through 2025.
+housing_base <- housing_original %>%
+  filter(
+    month_date_yyyymm >= as.Date("2022-01-01"),
+    month_date_yyyymm < as.Date("2026-01-01"),
+    quality_flag == 0
+  )
+
+# Use the original Census name when available.
+housing_base$old_census_title <- trimws(
+  as.character(housing_base$cbsa_title_census_old)
+)
+
+housing_base$old_census_title[
+  housing_base$old_census_title == ""
+] <- NA
+
+housing_base$acs_match_title <- housing_base$old_census_title
+
+# Use the Realtor metro name if the Census name is missing.
+missing_title <- is.na(housing_base$acs_match_title)
+
+housing_base$acs_match_title[missing_title] <-
+  as.character(housing_base$cbsa_title[missing_title])
+
+# Create the metro matching key.
+housing_base$cbsa_key <- normalize_cbsa_title(
+  housing_base$acs_match_title
+)
+
+# Remove the original income columns.
+income_columns <- c(
+  "median_household_income",
+  "income_source",
+  "income_period",
+  "income_source_year",
+  "income_carried_forward"
+)
+
+housing_base <- housing_base[
+  , !names(housing_base) %in% income_columns
+]
+
+# Match the housing records with the ACS income estimates.
+quality_housing <- left_join(
+  housing_base,
+  income_by_year,
+  by = c(
+    "cbsa_key" = "cbsa_key",
+    "year_yyyy" = "income_source_year"
+  )
+)
+
+# Record the year of the income estimate.
+quality_housing$income_source_year <- ifelse(
+  !is.na(quality_housing$median_household_income),
+  quality_housing$year_yyyy,
+  NA
+)
+
+# Mark whether income was carried forward.
+quality_housing$income_carried_forward <- ifelse(
+  !is.na(quality_housing$median_household_income),
+  FALSE,
+  NA
+)
+
+# Fill in missing Census metro names.
+missing_census_title <- is.na(
+  quality_housing$cbsa_title_census
+)
+
+quality_housing$cbsa_title_census[missing_census_title] <-
+  quality_housing$cbsa_title_census_old[missing_census_title]
+
+# Remove columns used only for matching.
+quality_housing <- quality_housing %>%
+  select(
+    -cbsa_key,
+    -old_census_title,
+    -acs_match_title,
+    -cbsa_title_census_old
+  ) %>%
+  arrange(cbsa_code, month_date_yyyymm)
+
+# Check for duplicate metro-month records.
+duplicate_months <- quality_housing %>%
+  count(cbsa_code, month_date_yyyymm) %>%
+  filter(n > 1)
+
+if (nrow(duplicate_months) > 0) {
+  stop("Duplicate metro-month records were found.")
+}
+```
+
+## 8. Check the Updated Dataset
+
+```{r updated-row-count}
+cat("Rows in updated dataset:", nrow(quality_housing))
+```
+
+```{r updated-metro-count}
+cat(
+  "Metros in updated dataset:",
+  length(unique(quality_housing$cbsa_code))
+)
+```
+
+```{r updated-date-range}
+cat(
+  "Updated data date range:",
+  min(quality_housing$month_date_yyyymm),
+  "to",
+  max(quality_housing$month_date_yyyymm)
+)
+```
+
+```{r income-coverage}
+# Count metros and matched income estimates for each year.
+years <- sort(unique(quality_housing$year_yyyy))
+
+income_coverage <- data.frame(
+  year_yyyy = years,
+  metros = NA,
+  metros_with_income = NA
+)
+
+for (i in 1:length(years)) {
+
+  year_data <- quality_housing[
+    quality_housing$year_yyyy == years[i],
+  ]
+
+  income_data <- year_data[
+    !is.na(year_data$median_household_income),
+  ]
+
+  income_coverage$metros[i] <- length(
+    unique(year_data$cbsa_code)
+  )
+
+  income_coverage$metros_with_income[i] <- length(
+    unique(income_data$cbsa_code)
+  )
+}
+
+knitr::kable(
+  income_coverage,
+  caption = "Income Match Coverage by Year"
+)
+```
+
+## 9. Review Unmatched Metro Names
+
+```{r unmatched-income}
+# Find records without an ACS income estimate.
+unmatched_metros <- quality_housing[
+  is.na(quality_housing$median_household_income),
+  c("year_yyyy", "cbsa_code", "cbsa_title")
+]
+
+unmatched_metros <- unique(unmatched_metros)
+
+unmatched_counts <- as.data.frame(
+  table(unmatched_metros$year_yyyy)
+)
+
+names(unmatched_counts) <- c(
+  "year_yyyy",
+  "unmatched_metros"
+)
+
+knitr::kable(
+  unmatched_counts,
+  caption = "Metros Without Matched ACS Income"
+)
+```
+
+## 10. Save the Updated Dataset
+
+```{r save-data}
+# Get the output file paths.
+export_path <- path.expand(params$export_file)
+
+rds_path <- path.expand(params$export_rds)
+
+# Create the folders if they do not exist.
+dir.create(
+  dirname(export_path),
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+dir.create(
+  dirname(rds_path),
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+# Save the updated dataset.
+write.csv(
+  quality_housing,
+  export_path,
+  row.names = FALSE
+)
+
+saveRDS(
+  quality_housing,
+  rds_path
+)
+
+cat("CSV saved to:", export_path)
+cat("\nRDS saved to:", rds_path)
+```
+
+------------------------------------------------------------------------
+
+# Question 1: Metro Growth and Listing-Price Growth
+
+**Research Question:** From June 2022 to June 2025, are square-footage growth, real household-income growth, and changes in Pending Ratio associated with annualized growth in average listing price?
+
+from pathlib import Path
+
+rmd = r'''\# Question 1: Metro Growth and Listing-Price Growth
+
+**Research Question:** From June 2022 to June 2025, are square-footage growth, real household-income growth, and changes in Pending Ratio associated with annualized growth in average listing price?
+
+> **Workflow note:** The multiple linear regression below uses all complete Q1 observations to examine statistical associations. The separate 70% training / 30% testing split is used for the regression tree's predictive evaluation. The two models answer related but different questions.
+
+------------------------------------------------------------------------
+
+## 1. Prepare the Q1 Analysis Data
+
+The code selects the latest available month in 2025 and matches it to the same month in 2022. It keeps metros observed in both periods.
+
+Price, square footage, and real household income are measured using compound annual growth rates (CAGR). The 2022 income values are converted to 2025 dollars before real-income growth is calculated. Pending Ratio is measured as the annual change in percentage points.
+
+```{r q1-prepare}
+# Check that the merged housing/ACS dataset contains the required columns.
+q1_required_columns <- c(
+  "month_date_yyyymm",
+  "cbsa_code",
+  "average_listing_price",
+  "median_square_feet",
+  "median_household_income",
+  "pending_ratio",
+  "income_source_year",
+  "income_period"
+)
+
+q1_missing_columns <- setdiff(
+  q1_required_columns,
+  names(quality_housing)
+)
+
+if (length(q1_missing_columns) > 0) {
+  stop(
+    "Missing required Q1 columns: ",
+    paste(q1_missing_columns, collapse = ", ")
+  )
+}
+
+# Identify the latest available month in 2025.
+q1_available_dates <- sort(unique(
+  as.Date(quality_housing$month_date_yyyymm)
+))
+
+q1_2025_dates <- q1_available_dates[
+  !is.na(q1_available_dates) &
+    format(q1_available_dates, "%Y") == "2025"
+]
+
+if (length(q1_2025_dates) == 0) {
+  stop("No 2025 housing month is available.")
+}
+
+q1_end_date <- max(q1_2025_dates)
+
+# Find the same month three years earlier.
+q1_end_year <- as.integer(format(q1_end_date, "%Y"))
+q1_month <- format(q1_end_date, "%m")
+
+q1_start_date <- as.Date(
+  sprintf("%d-%s-01", q1_end_year - 3, q1_month)
+)
+
+if (!q1_start_date %in% q1_available_dates) {
+  stop("The matching 2022 month is not available.")
+}
+
+q1_years <- q1_end_year - (q1_end_year - 3)
+
+# Select the starting-period observations.
+q1_start_data <- quality_housing %>%
+  filter(month_date_yyyymm == q1_start_date) %>%
+  select(
+    cbsa_code,
+    average_listing_price,
+    median_square_feet,
+    median_household_income,
+    pending_ratio,
+    income_source_year,
+    income_period
+  )
+
+# Select the ending-period observations.
+q1_end_data <- quality_housing %>%
+  filter(month_date_yyyymm == q1_end_date) %>%
+  select(
+    cbsa_code,
+    average_listing_price,
+    median_square_feet,
+    median_household_income,
+    pending_ratio,
+    income_source_year,
+    income_period
+  )
+
+# Match the same metros across both periods.
+q1 <- inner_join(
+  q1_start_data,
+  q1_end_data,
+  by = "cbsa_code",
+  suffix = c("_start", "_end")
+)
+
+if (nrow(q1) == 0) {
+  stop("No metros matched between the Q1 dates.")
+}
+
+# Calculate compound annual growth rate.
+q1_cagr <- function(start_value, end_value, years) {
+  result <- rep(NA_real_, length(start_value))
+
+  valid_rows <- is.finite(start_value) &
+    is.finite(end_value) &
+    start_value > 0 &
+    end_value > 0
+
+  result[valid_rows] <- (
+    end_value[valid_rows] / start_value[valid_rows]
+  )^(1 / years) - 1
+
+  result
+}
+
+# Annual CPI-U averages used to put 2022 income in 2025 dollars.
+q1_cpi_2022 <- 292.655
+q1_cpi_2025 <- 321.943
+q1_cpi_ratio <- q1_cpi_2025 / q1_cpi_2022
+
+# Calculate annualized listing-price growth.
+q1$price_growth <- q1_cagr(
+  q1$average_listing_price_start,
+  q1$average_listing_price_end,
+  q1_years
+)
+
+# Calculate annualized square-footage growth.
+q1$sqft_growth <- q1_cagr(
+  q1$median_square_feet_start,
+  q1$median_square_feet_end,
+  q1_years
+)
+
+# Convert starting-period income into 2025 dollars, then calculate growth.
+q1$income_growth_real <- q1_cagr(
+  q1$median_household_income_start * q1_cpi_ratio,
+  q1$median_household_income_end,
+  q1_years
+)
+
+# Calculate the annual Pending Ratio change in percentage points.
+q1$pending_change <- (
+  q1$pending_ratio_end - q1$pending_ratio_start
+) * 100 / q1_years
+
+# Store date labels for charts and tables.
+q1_start_label <- format(q1_start_date, "%B %Y")
+q1_end_label <- format(q1_end_date, "%B %Y")
+
+cat("Starting period:", q1_start_label)
+cat("\nEnding period:", q1_end_label)
+cat("\nMatched metros:", nrow(q1))
+```
+
+------------------------------------------------------------------------
+
+## 2. Check the Q1 Data
+
+```{r q1-data-checks}
+# Confirm the observation period and matched sample size.
+q1_data_check <- data.frame(
+  Item = c(
+    "Starting month",
+    "Ending month",
+    "Matched metros"
+  ),
+  Value = c(
+    q1_start_label,
+    q1_end_label,
+    as.character(nrow(q1))
+  )
+)
+
+knitr::kable(
+  q1_data_check,
+  caption = "Q1 Analysis Period and Matched Sample"
+)
+```
+
+### Income Sources Used
+
+```{r q1-income-sources}
+q1_income_sources <- q1 %>%
+  select(
+    income_source_year_start,
+    income_period_start,
+    income_source_year_end,
+    income_period_end
+  ) %>%
+  distinct()
+
+knitr::kable(
+  q1_income_sources,
+  caption = "ACS Income Sources Used for Q1"
+)
+```
+
+------------------------------------------------------------------------
+
+## 3. Compare the Starting and Ending Periods
+
+This chart compares the median value across the matched metros for each measure. Starting-period household income is adjusted to 2025 dollars.
+
+```{r q1-comparison-data}
+# Create paired medians so both periods use metros with data in both periods.
+q1_make_comparison_rows <- function(
+  measure_name,
+  start_values,
+  end_values,
+  start_multiplier = 1
+) {
+  adjusted_start <- as.numeric(start_values) * start_multiplier
+  end_values <- as.numeric(end_values)
+
+  keep <- is.finite(adjusted_start) & is.finite(end_values)
+
+  if (!any(keep)) {
+    stop("No complete paired values for: ", measure_name)
+  }
+
+  data.frame(
+    Measure = measure_name,
+    Period = c(q1_start_label, q1_end_label),
+    Value = c(
+      median(adjusted_start[keep]),
+      median(end_values[keep])
+    ),
+    Matched_Metros = sum(keep)
+  )
+}
+
+q1_comparison <- bind_rows(
+  q1_make_comparison_rows(
+    "Average Listing Price",
+    q1$average_listing_price_start,
+    q1$average_listing_price_end
+  ),
+  q1_make_comparison_rows(
+    "Median Square Footage",
+    q1$median_square_feet_start,
+    q1$median_square_feet_end
+  ),
+  q1_make_comparison_rows(
+    "Pending Ratio",
+    q1$pending_ratio_start,
+    q1$pending_ratio_end
+  ),
+  q1_make_comparison_rows(
+    "Real Household Income",
+    q1$median_household_income_start,
+    q1$median_household_income_end,
+    start_multiplier = q1_cpi_ratio
+  )
+)
+
+# Create display labels for the values.
+q1_comparison <- q1_comparison %>%
+  mutate(
+    Value_Label = case_when(
+      Measure %in% c(
+        "Average Listing Price",
+        "Real Household Income"
+      ) ~ scales::dollar(Value, accuracy = 1),
+
+      Measure == "Median Square Footage" ~
+        scales::comma(round(Value)),
+
+      Measure == "Pending Ratio" ~
+        sprintf("%.3f", Value)
+    )
+  )
+
+knitr::kable(
+  q1_comparison,
+  caption = "Median Q1 Measures Across Matched Metros"
+)
+```
+
+### June 2022 vs. June 2025 Comparison Bar Chart
+
+```{r q1-comparison-chart, fig.width=9, fig.height=6}
+ggplot(
+  q1_comparison,
+  aes(
+    x = Period,
+    y = Value,
+    fill = Period
+  )
+) +
+  geom_col(
+    width = 0.6,
+    color = "white"
+  ) +
+  geom_text(
+    aes(label = Value_Label),
+    vjust = -0.5,
+    size = 3.5,
+    fontface = "bold"
+  ) +
+  facet_wrap(
+    ~Measure,
+    scales = "free_y",
+    ncol = 2
+  ) +
+  scale_fill_manual(
+    values = setNames(
+      c("#3ACFBB", "#F2643B"),
+      c(q1_start_label, q1_end_label)
+    )
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.20))
+  ) +
+  labs(
+    title = paste(
+      "Metro Housing Measures:",
+      q1_start_label,
+      "vs.",
+      q1_end_label
+    ),
+    subtitle = "Median values across matched metros; starting-period income adjusted to 2025 dollars",
+    x = NULL,
+    y = NULL,
+    fill = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 15),
+    strip.text = element_text(face = "bold", size = 11),
+    axis.text.x = element_text(face = "bold", size = 9),
+    legend.position = "top",
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.spacing = unit(1.5, "lines")
+  )
+```
+
+------------------------------------------------------------------------
+
+## 4. Explore the Q1 Data
+
+### Growth-Rate Summary
+
+```{r q1-growth-summary}
+summary(
+  q1[, c(
+    "price_growth",
+    "sqft_growth",
+    "income_growth_real",
+    "pending_change"
+  )]
+)
+```
+
+### Missing Values
+
+```{r q1-missing-values}
+q1_missing_counts <- data.frame(
+  Variable = c(
+    "Listing-price growth",
+    "Square-footage growth",
+    "Real-income growth",
+    "Pending Ratio change"
+  ),
+  Missing = c(
+    sum(is.na(q1$price_growth)),
+    sum(is.na(q1$sqft_growth)),
+    sum(is.na(q1$income_growth_real)),
+    sum(is.na(q1$pending_change))
+  )
+)
+
+knitr::kable(
+  q1_missing_counts,
+  caption = "Missing Values in Q1 Measures"
+)
+```
+
+### Growth-Rate Distributions
+
+```{r q1-growth-distributions, fig.width=9, fig.height=6}
+q1_growth_long <- bind_rows(
+  data.frame(
+    Measure = "Annual Listing-Price Growth (%)",
+    Value = q1$price_growth * 100
+  ),
+  data.frame(
+    Measure = "Annual Square-Footage Growth (%)",
+    Value = q1$sqft_growth * 100
+  ),
+  data.frame(
+    Measure = "Annual Real-Income Growth (%)",
+    Value = q1$income_growth_real * 100
+  ),
+  data.frame(
+    Measure = "Annual Pending Ratio Change (percentage points)",
+    Value = q1$pending_change
+  )
+) %>%
+  filter(is.finite(Value))
+
+ggplot(q1_growth_long, aes(x = Value)) +
+  geom_histogram(
+    bins = 25,
+    fill = "#8DB6B8",
+    color = "white"
+  ) +
+  facet_wrap(~Measure, scales = "free") +
+  labs(
+    title = "Q1 Growth-Rate Distributions",
+    x = "Annual Growth or Change",
+    y = "Number of Metros"
+  ) +
+  theme_minimal()
+```
+
+### Scatterplots: Listing-Price Growth and the Three Predictors
+
+```{r q1-scatterplots, fig.width=7, fig.height=5}
+# Square-footage growth versus listing-price growth.
+ggplot(
+  q1,
+  aes(
+    x = sqft_growth * 100,
+    y = price_growth * 100
+  )
+) +
+  geom_point(alpha = 0.65) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    title = "Square-Footage Growth and Listing-Price Growth",
+    x = "Annual Square-Footage Growth (%)",
+    y = "Annual Listing-Price Growth (%)"
+  ) +
+  theme_minimal()
+
+# Real-income growth versus listing-price growth.
+ggplot(
+  q1,
+  aes(
+    x = income_growth_real * 100,
+    y = price_growth * 100
+  )
+) +
+  geom_point(alpha = 0.65) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    title = "Real-Income Growth and Listing-Price Growth",
+    x = "Annual Real-Income Growth (%)",
+    y = "Annual Listing-Price Growth (%)"
+  ) +
+  theme_minimal()
+
+# Pending Ratio change versus listing-price growth.
+ggplot(
+  q1,
+  aes(
+    x = pending_change,
+    y = price_growth * 100
+  )
+) +
+  geom_point(alpha = 0.65) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    title = "Pending Ratio Change and Listing-Price Growth",
+    x = "Annual Pending Ratio Change (percentage points)",
+    y = "Annual Listing-Price Growth (%)"
+  ) +
+  theme_minimal()
+```
+
+### Correlation Among the Predictors
+
+```{r q1-predictor-correlations}
+cor(
+  q1[, c(
+    "sqft_growth",
+    "income_growth_real",
+    "pending_change"
+  )],
+  use = "complete.obs"
+)
+```
+
+------------------------------------------------------------------------
+
+## 5. Multiple Linear Regression: Statistical Inference
+
+The multiple linear regression examines whether each predictor is associated with listing-price growth while holding the other predictors constant.
+
+### Hypotheses
+
+- **Null hypothesis (H₀):** None of the three predictors is associated with annualized listing-price growth. In model terms, all three slope coefficients equal zero.
+- **Alternative hypothesis (H₁):** At least one of the three predictors is associated with annualized listing-price growth.
+
+### Prepare the Regression Data
+
+```{r q1-prepare-model-data}
+# Keep the variables needed for the multiple regression.
+q1_model_data <- q1 %>%
+  transmute(
+    price_growth_pct = price_growth * 100,
+    sqft_growth_pct = sqft_growth * 100,
+    income_growth_pct = income_growth_real * 100,
+    pending_change = pending_change
+  )
+
+# Keep only complete, finite observations.
+q1_model_data <- q1_model_data[
+  complete.cases(q1_model_data) &
+    apply(q1_model_data, 1, function(x) all(is.finite(x))),
+]
+
+cat(
+  "Complete metros included in the regression:",
+  nrow(q1_model_data)
+)
+```
+
+### Fit the Multiple Linear Regression
+
+```{r q1-fit-linear-model}
+q1_full_model <- lm(
+  price_growth_pct ~
+    sqft_growth_pct +
+    income_growth_pct +
+    pending_change,
+  data = q1_model_data
+)
+```
+
+### Regression Summary
+
+```{r q1-regression-results}
+summary(q1_full_model)
+```
+
+### Regression Coefficient Plot with 95% Confidence Intervals
+
+```{r q1-coefficient-plot, fig.width=8, fig.height=5}
+# Extract coefficient estimates and p-values.
+q1_model_summary <- summary(q1_full_model)
+q1_coefficient_names <- names(coef(q1_full_model))
+
+q1_coefficient_data <- data.frame(
+  Predictor = q1_coefficient_names,
+  Estimate = as.numeric(coef(q1_full_model)),
+  P_Value = q1_model_summary$coefficients[
+    q1_coefficient_names,
+    "Pr(>|t|)"
+  ],
+  stringsAsFactors = FALSE
+)
+
+# Add confidence intervals, matching by coefficient name.
+q1_confidence_intervals <- confint(q1_full_model)
+
+q1_coefficient_data$Lower <- q1_confidence_intervals[
+  q1_coefficient_data$Predictor,
+  1
+]
+
+q1_coefficient_data$Upper <- q1_confidence_intervals[
+  q1_coefficient_data$Predictor,
+  2
+]
+
+# Remove the intercept from the plot.
+q1_coefficient_data <- q1_coefficient_data %>%
+  filter(Predictor != "(Intercept)") %>%
+  mutate(
+    Predictor = recode(
+      Predictor,
+      "sqft_growth_pct" = "Square-Footage Growth",
+      "income_growth_pct" = "Real-Income Growth",
+      "pending_change" = "Pending Ratio Change"
+    ),
+    Predictor = factor(
+      Predictor,
+      levels = c(
+        "Square-Footage Growth",
+        "Real-Income Growth",
+        "Pending Ratio Change"
+      )
+    )
+  )
+
+ggplot(
+  q1_coefficient_data,
+  aes(x = Estimate, y = Predictor)
+) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_segment(
+    aes(
+      x = Lower,
+      xend = Upper,
+      yend = Predictor
+    ),
+    linewidth = 1,
+    color = "#477F83"
+  ) +
+  geom_point(
+    size = 3.5,
+    color = "#F2643B"
+  ) +
+  labs(
+    title = "Q1 Regression Coefficients",
+    subtitle = "Estimates with 95% confidence intervals",
+    x = "Estimated Coefficient (percentage points)",
+    y = NULL
+  ) +
+  theme_minimal()
+```
+
+### Individual Predictor Tests
+
+```{r q1-individual-predictor-tests}
+drop1(
+  q1_full_model,
+  test = "F"
+)
+```
+
+### Confidence Intervals
+
+```{r q1-confidence-intervals}
+confint(q1_full_model)
+```
+
+### Overall Model Test
+
+```{r q1-overall-model-test}
+# Fit the intercept-only model.
+q1_null_model <- lm(
+  price_growth_pct ~ 1,
+  data = q1_model_data
+)
+
+# Compare the intercept-only model with the full model.
+q1_overall_test <- anova(
+  q1_null_model,
+  q1_full_model
+)
+
+q1_overall_test
+```
+
+### Compare the Null and Full Regression Models
+
+```{r q1-model-comparison}
+q1_model_comparison <- data.frame(
+  Model = c(
+    "Intercept-Only Model",
+    "Multiple Linear Regression"
+  ),
+  Adjusted_R_squared = c(
+    summary(q1_null_model)$adj.r.squared,
+    summary(q1_full_model)$adj.r.squared
+  ),
+  AIC = c(
+    AIC(q1_null_model),
+    AIC(q1_full_model)
+  )
+)
+
+knitr::kable(
+  q1_model_comparison,
+  digits = 3,
+  caption = "Q1 Regression Model Comparison"
+)
+```
+
+### Regression Diagnostics
+
+These plots diagnose the multiple linear regression, not the regression tree.
+
+```{r q1-residuals-vs-fitted, fig.width=7, fig.height=5}
+plot(
+  q1_full_model,
+  which = 1
+)
+```
+
+```{r q1-qq-plot, fig.width=7, fig.height=5}
+plot(
+  q1_full_model,
+  which = 2
+)
+```
+
+------------------------------------------------------------------------
+
+## 6. Regression Tree: Predictive Modeling
+
+Unlike the full-sample regression used for statistical inference, the regression tree is evaluated on a held-out test set. The split is 70% training data and 30% testing data.
+
+### Split the Data
+
+```{r q1-tree-split}
+set.seed(42)
+
+q1_train_rows <- sample(
+  seq_len(nrow(q1_model_data)),
+  size = floor(0.70 * nrow(q1_model_data))
+)
+
+q1_train <- q1_model_data[q1_train_rows, ]
+q1_test <- q1_model_data[-q1_train_rows, ]
+
+cat("Training observations:", nrow(q1_train))
+cat("\nTesting observations:", nrow(q1_test))
+cat(
+  "\nTraining share:",
+  round(nrow(q1_train) / nrow(q1_model_data) * 100, 1),
+  "%"
+)
+cat(
+  "\nTesting share:",
+  round(nrow(q1_test) / nrow(q1_model_data) * 100, 1),
+  "%"
+)
+```
+
+### Fit the Initial Regression Tree
+
+```{r q1-tree-fit}
+q1_tree_path <- rpart(
+  price_growth_pct ~
+    sqft_growth_pct +
+    income_growth_pct +
+    pending_change,
+  data = q1_train,
+  method = "anova",
+  control = rpart.control(
+    cp = 0.0001,
+    xval = 10,
+    maxdepth = 8
+  )
+)
+```
+
+### Review Tree Complexity
+
+```{r q1-tree-cp-table}
+printcp(q1_tree_path)
+```
+
+### Cross-Validation Plot
+
+```{r q1-tree-cv-plot}
+plotcp(q1_tree_path)
+```
+
+### Select the Complexity Parameter Using Cross-Validation
+
+The selected complexity parameter is based on the lowest cross-validation error (`xerror`) from the training data.
+
+```{r q1-best-tree-cp}
+q1_best_cp <- q1_tree_path$cptable[
+  which.min(q1_tree_path$cptable[, "xerror"]),
+  "CP"
+]
+
+cat(
+  "Selected complexity parameter:",
+  q1_best_cp
+)
+```
+
+### Compare Training and Testing RMSE Across Tree Complexity
+
+The dashed line marks the complexity parameter selected using cross-validation. The test curve is shown for comparison; the test set is not used to select the complexity parameter.
+
+```{r q1-tree-rmse-by-complexity, fig.width=8, fig.height=5}
+# RMSE function.
+q1_rmse <- function(actual, predicted) {
+  sqrt(mean((actual - predicted)^2))
+}
+
+# Get the candidate complexity values.
+q1_cp_values <- q1_tree_path$cptable[, "CP"]
+
+# Store training and testing errors for each candidate tree size.
+q1_rmse_data <- data.frame(
+  CP = q1_cp_values,
+  Training = NA_real_,
+  Testing = NA_real_
+)
+
+for (i in seq_along(q1_cp_values)) {
+  q1_candidate_tree <- prune(
+    q1_tree_path,
+    cp = q1_cp_values[i]
+  )
+
+  q1_training_prediction <- predict(
+    q1_candidate_tree,
+    newdata = q1_train
+  )
+
+  q1_testing_prediction <- predict(
+    q1_candidate_tree,
+    newdata = q1_test
+  )
+
+  q1_rmse_data$Training[i] <- q1_rmse(
+    q1_train$price_growth_pct,
+    q1_training_prediction
+  )
+
+  q1_rmse_data$Testing[i] <- q1_rmse(
+    q1_test$price_growth_pct,
+    q1_testing_prediction
+  )
+}
+
+ggplot(q1_rmse_data, aes(x = CP)) +
+  geom_line(
+    aes(y = Training, color = "Training"),
+    linewidth = 0.8
+  ) +
+  geom_point(
+    aes(y = Training, color = "Training"),
+    size = 2
+  ) +
+  geom_line(
+    aes(y = Testing, color = "Testing"),
+    linewidth = 0.8
+  ) +
+  geom_point(
+    aes(y = Testing, color = "Testing"),
+    size = 2
+  ) +
+  geom_vline(
+    xintercept = q1_best_cp,
+    linetype = "dashed",
+    color = "black"
+  ) +
+  scale_x_log10() +
+  scale_color_manual(
+    values = c(
+      "Testing" = "#F2643B",
+      "Training" = "#3ACFBB"
+    )
+  ) +
+  labs(
+    title = "Q1 Regression-Tree Error by Complexity",
+    subtitle = "Dashed line marks the CP selected by training-set cross-validation",
+    x = "Complexity Parameter",
+    y = "RMSE (percentage points)",
+    color = "Data"
+  ) +
+  theme_minimal()
+```
+
+### Prune and Plot the Regression Tree
+
+```{r q1-prune-tree, fig.width=9, fig.height=6}
+q1_pruned_tree <- prune(
+  q1_tree_path,
+  cp = q1_best_cp
+)
+
+rpart.plot::rpart.plot(
+  q1_pruned_tree,
+  type = 2,
+  extra = 100,
+  box.palette = "Blues",
+  fallen.leaves = TRUE,
+  shadow.col = "gray",
+  nn = TRUE,
+  tweak = 1.1,
+  branch = 0.5,
+  main = "Q1: Pruned Regression Tree"
+)
+```
+
+### Evaluate the Pruned Tree Against the Training-Mean Baseline
+
+The baseline predicts the average listing-price growth from the training data for every metro in the test set.
+
+```{r q1-pruned-tree-test-rmse}
+# Predict listing-price growth using the pruned tree.
+q1_test_prediction <- predict(
+  q1_pruned_tree,
+  newdata = q1_test
+)
+
+# Calculate the pruned tree's test RMSE.
+q1_test_rmse <- q1_rmse(
+  q1_test$price_growth_pct,
+  q1_test_prediction
+)
+
+# Create the training-mean baseline prediction.
+q1_baseline_prediction <- rep(
+  mean(q1_train$price_growth_pct),
+  nrow(q1_test)
+)
+
+# Calculate baseline test RMSE.
+q1_baseline_rmse <- q1_rmse(
+  q1_test$price_growth_pct,
+  q1_baseline_prediction
+)
+
+# Compare the two test RMSE values.
+q1_rmse_comparison <- data.frame(
+  Model = c(
+    "Pruned Regression Tree",
+    "Training-Mean Baseline"
+  ),
+  Test_RMSE = c(
+    q1_test_rmse,
+    q1_baseline_rmse
+  )
+)
+
+knitr::kable(
+  q1_rmse_comparison,
+  digits = 2,
+  caption = "Q1 Test RMSE Comparison"
+)
+
+# Calculate percentage reduction in test RMSE.
+q1_rmse_reduction_pct <- (
+  (q1_baseline_rmse - q1_test_rmse) /
+    q1_baseline_rmse
+) * 100
+
+cat(
+  "\nTest RMSE reduction versus baseline:",
+  round(q1_rmse_reduction_pct, 1),
+  "%"
+)
+```
+
+### Final Test RMSE Comparison Chart
+
+```{r q1-rmse-comparison-plot, fig.width=5, fig.height=7}
+ggplot(
+  q1_rmse_comparison,
+  aes(
+    x = Model,
+    y = Test_RMSE,
+    fill = Model
+  )
+) +
+  geom_col(
+    width = 0.5,
+    show.legend = FALSE
+  ) +
+  geom_text(
+    aes(label = sprintf("%.2f", Test_RMSE)),
+    vjust = -0.5,
+    size = 4,
+    fontface = "bold"
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Pruned Regression Tree" = "#477F83",
+      "Training-Mean Baseline" = "#F2643B"
+    )
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Q1 Regression-Tree Test Performance",
+    subtitle = "Lower RMSE means smaller prediction errors",
+    x = NULL,
+    y = "Test RMSE (percentage points)"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(
+      face = "bold",
+      size = 10,
+      angle = 0
+    ),
+    panel.grid.major.x = element_blank(),
+    plot.title = element_text(size = 14, face = "bold"),
+    plot.subtitle = element_text(size = 10)
+  )
+```
+
+------------------------------------------------------------------------
+
+## 7. Interpret the Q1 Findings
+
+Use the outputs above to summarize the results:
+
+- The multiple linear regression identifies which predictors are statistically associated with annualized listing-price growth, holding the other predictors constant.
+- The regression tree uses a 70% training / 30% testing split to evaluate how well it predicts listing-price growth for held-out metros.
+- Compare the pruned tree's test RMSE with the training-mean baseline. A lower test RMSE means the tree made smaller prediction errors than simply predicting the training average.
+- These results describe associations and predictive performance, not proof that changes in square footage, income, or Pending Ratio cause listing prices to change.
+
+''' out = Path("/mnt/data/Q1_reorganized_clean.Rmd") out.write_text(rmd, encoding="utf-8") print(f"Created: {out}") print(f"Lines: {len(rmd.splitlines())}")
+
+------------------------------------------------------------------------
+
+# Question 2: Square Footage and Household-Income Tiers
+
+**Research Question:** Are metros with larger median square footage more likely to fall into higher household-income tiers?
+
+## 1. Prepare the Q2 Data
+
+Use June 2025 and keep metros with available household income and square-footage information.
+
+Divide household income and square footage into four groups using quartiles.
+
+```{r q2-prepare}
+# Select June 2025.
+q2_month <- "2025-06"
+
+# Keep metros with income and square footage data.
+q2 <- quality_housing %>%
+  filter(
+    format(month_date_yyyymm, "%Y-%m") == q2_month,
+    quality_flag == 0,
+    income_source_year == 2025,
+    !is.na(median_household_income),
+    !is.na(median_square_feet)
+  ) %>%
+  distinct(cbsa_code, .keep_all = TRUE)
+
+# Check that enough metros are available.
+if (nrow(q2) < 10) {
+  stop("There are not enough matched metros for Q2.")
+}
+
+# Create four income and square-footage tiers.
+q2_tier_labels <- paste("Tier", 1:4)
+
+q2$income_tier <- factor(
+  ntile(q2$median_household_income, 4),
+  levels = 1:4,
+  labels = q2_tier_labels
+)
+
+q2$sqft_tier <- factor(
+  ntile(q2$median_square_feet, 4),
+  levels = 1:4,
+  labels = q2_tier_labels
+)
+```
+
+## 2. Check the Q2 Data
+
+```{r q2-sample-size}
+cat("Analysis month:", q2_month)
+
+cat("\nMatched metros:", nrow(q2))
+```
+
+### Income-Tier Cutoffs
+
+```{r q2-income-cutoffs}
+# Calculate the income ranges for each quartile.
+income_cutoffs <- quantile(
+  q2$median_household_income,
+  probs = c(0, 0.25, 0.50, 0.75, 1),
+  na.rm = TRUE
+)
+
+income_cutoffs
+```
+
+### Square-Footage Cutoffs
+
+```{r q2-square-footage-cutoffs}
+# Calculate the square-footage ranges.
+sqft_cutoffs <- quantile(
+  q2$median_square_feet,
+  probs = c(0, 0.25, 0.50, 0.75, 1),
+  na.rm = TRUE
+)
+
+sqft_cutoffs
+```
+
+### Count Metros in Each Tier
+
+```{r q2-tier-counts}
+cat("Income tier counts:\n")
+table(q2$income_tier)
+
+cat("\nSquare-footage tier counts:\n")
+table(q2$sqft_tier)
+```
+
+## 3. Explore the Data
+
+### Boxplot: Square Footage by Income Tier
+
+This boxplot compares median square footage across the four income tiers.
+
+```{r q2-boxplot, fig.width=10, fig.height=4.5, out.width="100%"}
+ggplot(
+  q2,
+  aes(
+    x = income_tier,
+    y = median_square_feet,
+    fill = income_tier
+  )
+) +
+  geom_boxplot(
+    width = 0.6,
+    alpha = 0.9
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Tier 1" = "#477F83",
+      "Tier 2" = "#8DB6B8",
+      "Tier 3" = "#E2A982",
+      "Tier 4" = "#F2643B"
+    )
+  ) +
+  labs(
+    title = "Square Footage by Household-Income Tier",
+    x = "Household-Income Tier",
+    y = "Median Square Feet"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.major.x = element_blank(),
+    legend.position = "none"
+  )
+```
+
+### Heatmap: Square Footage and Income Tiers
+
+The heatmap shows the percentage of metros in each income tier within each square-footage tier.
+
+```{r q2-heatmap, fig.width=8, fig.height=6}
+# Count metros in each combination of tiers.
+heat_data <- q2 %>%
+  count(sqft_tier, income_tier) %>%
+  group_by(sqft_tier) %>%
+  mutate(Percentage = n / sum(n) * 100) %>%
+  ungroup()
+
+# Create the heatmap.
+```
+
+```{r}
+ggplot(
+  heat_data,
+  aes(x = sqft_tier, y = income_tier, fill = Percentage)
+) +
+  geom_tile(
+    color = "white",
+    linewidth = 1
+  ) +
+  geom_text(
+    aes(label = paste0(round(Percentage), "%")),
+    color = "black",
+    size = 4.5,
+    fontface = "bold"
+  ) +
+  scale_fill_gradient(
+    low = "white",
+    high = "darkred",
+    limits = c(0, 100)
+  ) +
+  labs(
+    title = "Income-Tier Shares by Square-Footage Tier",
+    x = "Square-Footage Tier",
+    y = "Household-Income Tier",
+    fill = "Percentage"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold", size = 15),
+    axis.title = element_text(face = "bold"),
+    axis.text = element_text(size = 11),
+    panel.grid = element_blank(),
+    legend.position = "right"
+  )
+```
+
+## 4. Chi-Square Test
+
+**Null Hypothesis:** Square-footage tier and household-income tier are independent.
+
+**Alternative Hypothesis:** Square-footage tier and household-income tier are associated.
+
+### Create the Contingency Table
+
+```{r q2-contingency-table}
+# Count metros in each combination.
+q2_table <- table(
+  q2$sqft_tier,
+  q2$income_tier
+)
+
+q2_table
+```
+
+### Expected Cell Counts
+
+```{r q2-expected-counts}
+# Run the chi-square test.
+q2_chisq <- chisq.test(q2_table)
+
+# Display the expected counts.
+q2_chisq$expected
+```
+
+### Chi-Square Results
+
+```{r q2-chi-square-result}
+q2_chisq
+```
+
+### Cramér's V
+
+Cramér's V measures the strength of the association between square-footage tiers and income tiers.
+
+```{r q2-cramers-v}
+# Calculate Cramér's V.
+q2_n <- sum(q2_table)
+
+q2_cramers_v <- sqrt(
+  as.numeric(q2_chisq$statistic) /
+    (q2_n * min(
+      nrow(q2_table) - 1,
+      ncol(q2_table) - 1
+    ))
+)
+
+cat("Cramer's V:", round(q2_cramers_v, 3))
+```
+
+## 5. Split the Data for Classification
+
+Use 70% of the metros for training and 30% for testing.
+
+```{r q2-train-test-split}
+# Set the random seed for consistent results.
+set.seed(42)
+
+# Randomly select 70% of the rows for training.
+train_rows <- sample(
+  1:nrow(q2),
+  size = floor(0.70 * nrow(q2))
+)
+
+# Separate training and testing data.
+q2_train <- q2[train_rows, ]
+
+q2_test <- q2[-train_rows, ]
+```
+
+### Calculate Training Income Cutoffs
+
+Use only the training data to calculate the income-tier cutoffs.
+
+```{r q2-training-cutoffs}
+q2_model_cutoffs <- quantile(
+  q2_train$median_household_income,
+  probs = c(0.25, 0.50, 0.75),
+  na.rm = TRUE
+)
+
+q2_model_cutoffs
+```
+
+### Assign Income Tiers
+
+Use the training cutoffs to assign income tiers to both datasets.
+
+```{r q2-assign-tiers}
+# Create a function to assign income tiers.
+q2_make_tier <- function(income) {
+
+  tier_number <- findInterval(
+    income,
+    c(-Inf, q2_model_cutoffs, Inf)
+  )
+
+  factor(
+    tier_number,
+    levels = 1:4,
+    labels = q2_tier_labels
+  )
+}
+
+# Assign tiers to the training and testing data.
+q2_train$tier <- q2_make_tier(
+  q2_train$median_household_income
+)
+
+q2_test$tier <- q2_make_tier(
+  q2_test$median_household_income
+)
+
+# Check the training and testing tier counts.
+table(q2_train$tier)
+
+table(q2_test$tier)
+```
+
+## 6. Baseline Model
+
+The baseline model predicts the most common income tier in the training data.
+
+```{r q2-baseline}
+# Find the most common income tier.
+q2_baseline_tier <- names(
+  which.max(table(q2_train$tier))
+)
+
+# Predict that tier for every test observation.
+q2_baseline_prediction <- factor(
+  rep(q2_baseline_tier, nrow(q2_test)),
+  levels = q2_tier_labels
+)
+```
+
+
+
+ 
+
+## 7. Multinomial Logistic Regression
+
+This model predicts household-income tiers using median square foostage.
+
+### Fit the Model
+
+```{r q2-fit-multinomial}
+# Fit the multinomial regression model.
+q2_income_model <- multinom(
+  tier ~ median_square_feet,
+  data = q2_train,
+  trace = FALSE
+)
+
+# Predict income tiers for the test data.
+q2_multinomial_prediction <- predict(
+  q2_income_model,
+  newdata = q2_test
+)
+
+# Calculate the predicted probability for each tier.
+q2_probabilities <- predict(
+  q2_income_model,
+  newdata = q2_test,
+  type = "probs"
+)
+```
+
+### View the Model Coefficients
+
+```{r q2-multinomial-coefficients}
+q2_income_summary <- summary(q2_income_model)
+
+q2_income_summary$coefficients
+```
+
+### Calculate P-values
+
+```{r q2-multinomial-p-values}
+# Calculate z-scores.
+q2_z_scores <- q2_income_summary$coefficients /
+  q2_income_summary$standard.errors
+
+# Calculate p-values.
+q2_p_values <- 2 * pnorm(-abs(q2_z_scores))
+
+q2_p_values
+```
+
+### Calculate Odds Ratios
+
+```{r q2-multinomial-odds-ratios}
+# Calculate odds ratios for a 100-square-foot increase.
+exp(
+  q2_income_summary$coefficients[
+    , "median_square_feet"
+  ] * 100
+)
+```
+
+## 8. ROC Curves and AUC
+
+ROC curves compare how well the model identifies each income tier against all the other tiers.
+
+Install pROC once in the R Console if needed:
+
+`install.packages("pROC")`
+
+### Prepare the ROC Curves
+
+```{r q2-roc-data}
+# Check that pROC is installed.
+if (!requireNamespace("pROC", quietly = TRUE)) {
+  stop("Install pROC using install.packages('pROC').")
+}
+
+# Create a list to store the ROC curves.
+q2_roc_curves <- list()
+
+# Create one ROC curve for each income tier.
+for (tier in q2_tier_labels) {
+
+  # Identify the actual tier versus all other tiers.
+  actual_tier <- factor(
+    ifelse(q2_test$tier == tier, tier, "Other"),
+    levels = c("Other", tier)
+  )
+
+  # Calculate the ROC curve.
+  q2_roc_curves[[tier]] <- pROC::roc(
+    response = actual_tier,
+    predictor = q2_probabilities[, tier],
+    levels = c("Other", tier),
+    direction = "<",
+    quiet = TRUE
+  )
+}
+```
+
+### Plot the ROC Curves
+
+```{r q2-roc-plot, fig.width=7, fig.height=6}
+pROC::ggroc(
+  q2_roc_curves,
+  aes = "colour",
+  legacy.axes = TRUE
+) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Q2 One-versus-Rest ROC Curves",
+    x = "False Positive Rate",
+    y = "True Positive Rate",
+    color = "Income Tier"
+  ) +
+  theme_minimal()
+```
+
+### Calculate AUC
+
+```{r q2-roc-auc}
+# Calculate the AUC for each tier.
+q2_auc <- data.frame(
+  Income_Tier = q2_tier_labels,
+  AUC = NA
+)
+
+for (i in 1:length(q2_tier_labels)) {
+
+  q2_auc$AUC[i] <- as.numeric(
+    pROC::auc(
+      q2_roc_curves[[q2_tier_labels[i]]]
+    )
+  )
+}
+
+knitr::kable(
+  q2_auc,
+  caption = "AUC by Household-Income Tier"
+)
+```
+
+### AUC Comparison Plot
+
+```{r q2-auc-plot, fig.width=8, fig.height=5}
+# Set the income tiers in the correct order.
+q2_auc$Income_Tier <- factor(
+  q2_auc$Income_Tier,
+  levels = c("Tier 1", "Tier 2", "Tier 3", "Tier 4")
+)
+
+# Create the AUC comparison plot.
+ggplot(
+  q2_auc,
+  aes(x = AUC, y = Income_Tier)
+) +
+  # Add a reference line at 0.5.
+  geom_vline(
+    xintercept = 0.5,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+
+  # Add lines connecting the reference value to each score.
+  geom_segment(
+    aes(
+      x = 0.5,
+      xend = AUC,
+      yend = Income_Tier
+    ),
+    color = "gray75",
+    linewidth = 1
+  ) +
+
+  # Display the AUC values as points.
+  geom_point(
+    size = 4,
+    color = "steelblue"
+  ) +
+
+  # Add the numerical AUC values above the points.
+  geom_text(
+    aes(label = sprintf("%.3f", AUC)),
+    vjust = -1,
+    size = 3.8,
+    fontface = "bold"
+  ) +
+
+  scale_x_continuous(
+    limits = c(0, 1),
+    breaks = seq(0, 1, by = 0.1)
+  ) +
+
+  labs(
+    title = "AUC Comparison by Household-Income Tier",
+    subtitle = "Scores above 0.5 indicate better-than-chance discrimination",
+    x = "Area Under the Curve (AUC)",
+    y = "Household-Income Tier",
+    caption = "Dashed line represents the 0.5 reference value."
+  ) +
+
+  theme_minimal(base_size = 12) +
+
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(color = "gray40"),
+    axis.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+## 9. Classification Tree
+
+### Fit the Classification Tree
+
+```{r q2-fit-tree}
+# Fit a classification tree using square footage.
+q2_tree_path <- rpart(
+  tier ~ median_square_feet,
+  data = q2_train,
+  method = "class",
+  control = rpart.control(
+    cp = 0.0001,
+    xval = 10,
+    maxdepth = 8,
+    minsplit = 15
+  )
+)
+```
+
+### Tree Complexity Table
+
+```{r q2-tree-cp-table}
+printcp(q2_tree_path)
+```
+
+### Cross-Validation Plot
+
+```{r q2-tree-cv-plot}
+plotcp(q2_tree_path)
+```
+
+### Select the Best Tree Size
+
+Use the complexity value with the lowest cross-validation error.
+
+```{r q2-best-tree-cp}
+q2_best_cp <- q2_tree_path$cptable[
+  which.min(q2_tree_path$cptable[, "xerror"]),
+  "CP"
+]
+
+cat(
+  "Selected complexity parameter:",
+  q2_best_cp
+)
+```
+
+### Prune the Tree
+
+```{r q2-prune-tree}
+# Create the smaller tree.
+q2_income_tree <- prune(
+  q2_tree_path,
+  cp = q2_best_cp
+)
+
+# Predict income tiers for the test data.
+q2_tree_prediction <- predict(
+  q2_income_tree,
+  newdata = q2_test,
+  type = "class"
+)
+```
+
+### Plot the Classification Tree
+
+```{r q2-tree-plot}
+plot(
+  q2_income_tree,
+  uniform = TRUE,
+  margin = 0.1,
+  main = "Q2 Classification Tree"
+)
+
+text(
+  q2_income_tree,
+  use.n = TRUE,
+  cex = 0.8
+)
+```
+
+## 10. Compare the Three Classification Models
+
+Compare the baseline, multinomial regression, and classification tree using accuracy and macro F1.
+
+### Create the Scoring Function
+
+```{r q2-score-function}
+# Calculate accuracy, macro F1, and the confusion matrix.
+q2_score_model <- function(actual, predicted) {
+
+  # Make sure all four tiers are included.
+  actual <- factor(
+    actual,
+    levels = q2_tier_labels
+  )
+
+  predicted <- factor(
+    predicted,
+    levels = q2_tier_labels
+  )
+
+  # Create the confusion matrix.
+  confusion_matrix <- table(
+    Actual = actual,
+    Predicted = predicted
+  )
+
+  # Store the F1 score for each tier.
+  f1_scores <- numeric(4)
+
+  for (i in 1:4) {
+
+    true_positive <- confusion_matrix[i, i]
+
+    false_positive <- sum(
+      confusion_matrix[, i]
+    ) - true_positive
+
+    false_negative <- sum(
+      confusion_matrix[i, ]
+    ) - true_positive
+
+    denominator <- (
+      2 * true_positive +
+        false_positive +
+        false_negative
+    )
+
+    if (denominator == 0) {
+      f1_scores[i] <- 0
+    } else {
+      f1_scores[i] <- (
+        2 * true_positive / denominator
+      )
+    }
+  }
+
+  # Calculate the final model results.
+  results <- list(
+    confusion_matrix = confusion_matrix,
+    accuracy = mean(actual == predicted),
+    macro_F1 = mean(f1_scores)
+  )
+
+  return(results)
+}
+```
+
+### Calculate the Model Results
+
+```{r q2-model-results}
+# Score the baseline model.
+q2_baseline_results <- q2_score_model(
+  q2_test$tier,
+  q2_baseline_prediction
+)
+
+# Score the multinomial regression model.
+q2_multinomial_results <- q2_score_model(
+  q2_test$tier,
+  q2_multinomial_prediction
+)
+
+# Score the classification tree.
+q2_tree_results <- q2_score_model(
+  q2_test$tier,
+  q2_tree_prediction
+)
+```
+
+### Model Performance Table
+
+```{r q2-model-comparison-table}
+q2_model_scores <- data.frame(
+  Model = c(
+    "Baseline",
+    "Multinomial Regression",
+    "Classification Tree"
+  ),
+  Accuracy = c(
+    q2_baseline_results$accuracy,
+    q2_multinomial_results$accuracy,
+    q2_tree_results$accuracy
+  ),
+  Macro_F1 = c(
+    q2_baseline_results$macro_F1,
+    q2_multinomial_results$macro_F1,
+    q2_tree_results$macro_F1
+  )
+)
+
+knitr::kable(
+  q2_model_scores,
+  caption = "Q2 Classification Model Performance"
+)
+```
+
+### Model Performance Bar Chart
+
+```{r q2-model-comparison-plot, fig.width=8, fig.height=5}
+# Put the scores into a format for plotting.
+q2_model_scores_long <- data.frame(
+  Model = rep(
+    c(
+      "Baseline",
+      "Multinomial Regression",
+      "Classification Tree"
+    ),
+    each = 2
+  ),
+  Metric = rep(
+    c("Accuracy", "Macro F1"),
+    times = 3
+  ),
+  Score = c(
+    q2_baseline_results$accuracy,
+    q2_baseline_results$macro_F1,
+    q2_multinomial_results$accuracy,
+    q2_multinomial_results$macro_F1,
+    q2_tree_results$accuracy,
+    q2_tree_results$macro_F1
+  )
+)
+
+# Create the comparison graph.
+ggplot(
+  q2_model_scores_long,
+  aes(x = Model, y = Score, fill = Metric)
+) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(
+    labels = function(x) paste0(round(x * 100), "%")
+  ) +
+  labs(
+    title = "Q2 Classification Model Comparison",
+    x = "Model",
+    y = "Performance Score",
+    fill = "Metric"
+  ) +
+  theme_minimal()
+```
+
+## 11. Confusion Matrices
+
+The confusion matrices display both the number and percentage of metros classified into each income tier.
+
+- Diagonal cells show correct predictions.
+- Off-diagonal cells show incorrect predictions.
+- Color intensity represents the percentage of each actual income tier.
+
+Percentages are calculated within each actual income tier, so each row adds up to 100%.
+
+### Create the Confusion-Matrix Function
+
+```{r q2-confusion-plot-function}
+# Create a heatmap from a model's confusion matrix.
+make_confusion_plot <- function(results, plot_title) {
+
+  # Convert the confusion matrix into a data frame.
+  confusion_data <- as.data.frame(
+    results$confusion_matrix
+  )
+
+  names(confusion_data) <- c(
+    "Actual",
+    "Predicted",
+    "Count"
+  )
+
+  # Calculate percentages within each actual tier.
+  confusion_data$Percentage <- ave(
+    confusion_data$Count,
+    confusion_data$Actual,
+    FUN = function(x) {
+      x / sum(x) * 100
+    }
+  )
+
+  # Create the heatmap.
+  ggplot(
+    confusion_data,
+    aes(
+      x = Predicted,
+      y = Actual,
+      fill = Percentage
+    )
+  ) +
+    geom_tile(color = "white") +
+
+    # Display the count and percentage.
+    geom_text(
+      aes(
+        label = paste0(
+          Count,
+          "\n",
+          round(Percentage, 1),
+          "%"
+        )
+      ),
+      size = 3.5
+    ) +
+
+    # Color based on the percentage.
+    scale_fill_gradient(
+      low = "white",
+      high = "steelblue",
+      limits = c(0, 100)
+    ) +
+
+    labs(
+      title = plot_title,
+      subtitle = "Diagonal = Correct | Off-diagonal = Incorrect",
+      x = "Predicted Income Tier",
+      y = "Actual Income Tier",
+      fill = "Percentage"
+    ) +
+
+    theme_minimal()
+}
+```
+
+### What to do next
+
+```{r}
+make_confusion_plot(
+  q2_baseline_results,
+  "Baseline Confusion Matrix"
+)
+
+make_confusion_plot(
+  q2_multinomial_results,
+  "Multinomial Regression Confusion Matrix"
+)
+
+make_confusion_plot(
+  q2_tree_results,
+  "Classification Tree Confusion Matrix"
+)
+```
+
+## 12. Interpret the Q2 Findings
+
+Summarize whether square footage was associated with household-income tiers.
+
+Include the chi-square test result, Cramér's V, and whether the expected cell counts were adequate.
+
+Compare the accuracy and macro F1 scores of all three classification models.
+
+Use the confusion matrices to explain which income tiers were correctly predicted and which were commonly confused.
+
+Report the AUC for each income tier. Values closer to 1 indicate better separation, while values around 0.5 indicate limited separation.
+
+Finally, discuss limitations involving the ACS estimates, metro matching, sample size, and classification performance.
+
+# Conclusion
+
+Question 1 examined whether square-footage growth, real household-income growth, and changes in Pending Ratio were associated with listing-price growth.
+
+Question 2 examined whether square footage could help identify household-income tiers.
+
+Together, these analyses provide insight into the relationship between housing characteristics and household income across metropolitan areas.
+
+Neither analysis establishes causation.
+
+# References
+
+- U.S. Bureau of Labor Statistics. (n.d.). *Consumer Price Index annual and semiannual tables*. <https://www.bls.gov/regions/mid-atlantic/data/consumerpriceindexannualandsemiannual_table.htm>
+- U.S. Census Bureau. (2022–2025). *American Community Survey 1-year estimates, Subject Table S1903: Median income in the past 12 months* [Data set]. <https://data.census.gov/>
+- Realtor.com. (n.d.). *Inventory Core Metrics Metro History* [Data set]. Realtor.com Research.
+- Add APA-style citations for the background research and Project 1 sources used in this report.
+
+
