@@ -2157,14 +2157,9 @@ ggplot(
 
 ------------------------------------------------------------------------
 
-## 7. Interpret the Q1 Findings
+## 7. Model Conclusions
 
-Use the outputs above to summarize the results:
-
-- The multiple linear regression identifies which predictors are statistically associated with annualized listing-price growth, holding the other predictors constant.
-- The regression tree uses a 70% training / 30% testing split to evaluate how well it predicts listing-price growth for held-out metros.
-- Compare the pruned tree's test RMSE with the training-mean baseline. A lower test RMSE means the tree made smaller prediction errors than simply predicting the training average.
-- These results describe associations and predictive performance, not proof that changes in square footage, income, or Pending Ratio cause listing prices to change.
+Based on the multiple regression results, square-footage growth was the strongest positive predictor of listing-price growth, while household-income growth and Pending Ratio changes provided additional explanatory value. The regression tree was evaluated against the baseline using test RMSE to determine whether these variables could meaningfully predict listing-price growth across metropolitan areas.
 
 ''' out = Path("/mnt/data/Q1_reorganized_clean.Rmd") out.write_text(rmd, encoding="utf-8") print(f"Created: {out}") print(f"Lines: {len(rmd.splitlines())}")
 
@@ -3049,19 +3044,9 @@ make_confusion_plot(
 )
 ```
 
-## 12. Interpret the Q2 Findings
+## 12. Model Conclusions
 
-Summarize whether square footage was associated with household-income tiers.
-
-Include the chi-square test result, Cramér's V, and whether the expected cell counts were adequate.
-
-Compare the accuracy and macro F1 scores of all three classification models.
-
-Use the confusion matrices to explain which income tiers were correctly predicted and which were commonly confused.
-
-Report the AUC for each income tier. Values closer to 1 indicate better separation, while values around 0.5 indicate limited separation.
-
-Finally, discuss limitations involving the ACS estimates, metro matching, sample size, and classification performance.
+Although larger-home metropolitan areas tended to have higher household incomes, the overall relationship was relatively weak based on the Chi-Square test and Cramér's V. Comparing the baseline, multinomial regression, and classification tree helps determine whether square footage alone is useful for predicting household-income tiers, with accuracy, Macro F1, and AUC used to evaluate model performance.
 
 # Conclusion
 
