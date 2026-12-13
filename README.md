@@ -14,6 +14,6 @@ Using monthly US housing inventory on Realtor.com separated by metro areas post 
 
 # Files on this repository
 1. README File (This current file)
-2. 2 zip files of the raw data used in projects 1 and 2
+2. 2 zip files of the raw data used in projects 1 and 2 (housing_data_raw.zip and raw_data_project_2)
 3. 2 rmd files of the code for projects 1 and 2
 4. 2 Summary Papers of that code for projects 1 and 2
