@@ -12,7 +12,7 @@ Using monthly US housing inventory on Realtor.com separated by metro areas post 
 3. How does census average household size and income influence price reduction share? What feature is associated with price reduction the most? 
 4. Does average household size and income help determine if there is a price increase? Can we use it to predict if there should be one?
 
-# Files you will find on this repository
+# Files on this repository
 1. README File (This current file)
 2. 2 zip files of the raw data used in projects 1 and 2
 3. 2 rmd files of the code for projects 1 and 2
