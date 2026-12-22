@@ -32,7 +32,7 @@ options(scientific=T, digits = 3)
 **What does our raw unaltered data look like?**
 ```{r}
 # Mia's File for the same dataset
-housing = read.csv("C:/Users/flami/OneDrive/Documents/DATS6101/Project 1/RDC_Inventory_Core_Metrics_Metro_History(9-18-26).csv", header =TRUE)
+housing = read.csv("data/RDC_Inventory_Core_Metrics_Metro_History(9-18-26).csv", header =TRUE)
 
 # Mak's File for the same dataset
 #housing = read.csv("/Users/maktrnka/Documents/RDC_Inventory_Core_Metrics_Metro_History.csv", header = TRUE)
