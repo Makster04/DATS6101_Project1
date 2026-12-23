@@ -13,7 +13,7 @@
 
 <meta name="date" content="2026-10-18" />
 
-<title>Project 1 Rearch Paper - Housing Data Post COVID?</title>
+<title>Project 1 Research Paper - Housing Data Post COVID?</title>
 
 <script>// Pandoc 2.9 adds attributes on both header and div. We remove the former (to
 // be compatible with the behavior of Pandoc < 2.8).
@@ -1791,7 +1791,7 @@ border-radius: 0px;
 
 
 
-<h1 class="title toc-ignore">Project 1 Rearch Paper - Housing Data Post
+<h1 class="title toc-ignore">Project 1 Research Paper - Housing Data Post
 COVID?</h1>
 <h4 class="author">Mia Alecia Goins, Mak Trnka</h4>
 <h4 class="date">2026-10-18</h4>
@@ -1800,10 +1800,10 @@ COVID?</h1>
 
 
 <div id="a-peak-under-the-hood" class="section level1">
-<h1>A Peak Under the Hood!</h1>
+<h1>A Peek Under the Hood!</h1>
 <p><strong>What does our raw unaltered data look like?</strong></p>
 <pre class="r"><code># Mia&#39;s File for the same dataset
-housing = read.csv(&quot;C:/Users/flami/OneDrive/Documents/DATS6101/Project 1/RDC_Inventory_Core_Metrics_Metro_History(9-18-26).csv&quot;, header =TRUE)
+housing = read.csv(&quot;data/RDC_Inventory_Core_Metrics_Metro_History(9-18-26).csv&quot;, header =TRUE)
 
 # Mak&#39;s File for the same dataset
 #housing = read.csv(&quot;/Users/maktrnka/Documents/RDC_Inventory_Core_Metrics_Metro_History.csv&quot;, header = TRUE)
@@ -4257,7 +4257,7 @@ across states?</p>
 <h3>Null Hypothesis Construction State</h3>
 <p><strong>Null Hypothesis</strong> <span class="math inline">\(H_0:
 \mu_1=\mu_2=...=\mu_{50}=\mu_{51}\)</span> average price reduction share
-is equal across all sates (and DC)<br />
+is equal across all states (and DC)<br />
 <strong>Alternative Hypothesis</strong> <span class="math inline">\(H_1:\)</span> The 51 mean values are NOT all
 equal<br />
 <strong>Alpha</strong> <span class="math inline">\(\alpha=0.05\)</span></p>
@@ -5644,7 +5644,7 @@ others leading to our failed ANOVA test.</p>
 probability that a price increase will happen independent from metro
 area, from state?</strong><br />
 <strong>price_increases:</strong> a factor which answers if that metro
-has had any price increases. 0 if price_reduced_share was equal to 0, 1
+has had any price increases. 0 if price_increased_share was equal to 0, 1
 if it was any higher (denoting that increases did happen).<br />
 </p>
 <pre class="r"><code>quality_housing$price_increases = ifelse(quality_housing$price_increased_share == 0, 0, 1)

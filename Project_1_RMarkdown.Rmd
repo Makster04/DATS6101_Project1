@@ -1,5 +1,5 @@
 ---
-title: "Project 1 Rearch Paper - Housing Data Post COVID?"
+title: "Project 1 Research Paper - Housing Data Post COVID?"
 author: "Mia Alecia Goins, Mak Trnka"
 date: "`r Sys.Date()`"
 output:
@@ -28,7 +28,7 @@ knitr::opts_chunk$set(results="markup", warning = F, message = F)
 options(scientific=T, digits = 3) 
 ```
 
-# A Peak Under the Hood!
+# A Peek Under the Hood!
 **What does our raw unaltered data look like?**
 ```{r}
 # Mia's File for the same dataset
@@ -509,7 +509,7 @@ passed_rank_pairs = subset(tukeyRankdf, p.adj>=0.05)  # passed
 Of all the `r nrow(tukeyRankdf)` rows in the Tukey test `r nrow(problem_rank_pairs)` failed and `r nrow(passed_rank_pairs)` passed. That's `r (nrow(problem_rank_pairs)/nrow(tukeyRankdf))*100` percent of the pairs failing while `r (nrow(passed_rank_pairs)/nrow(tukeyRankdf))*100` percent passed. There was also `r nrow(subset(tukeyRankdf, p.adj==0))` zero pairs. These problem pairs along with the quick view from our box plotted data confirmed that our results in the ANOVA test having us reject our null hypothesis, but is it the same across states?
 
 ### Null Hypothesis Construction State
-**Null Hypothesis** $H_0: \mu_1=\mu_2=...=\mu_{50}=\mu_{51}$ average price reduction share is equal across all sates (and DC)\
+**Null Hypothesis** $H_0: \mu_1=\mu_2=...=\mu_{50}=\mu_{51}$ average price reduction share is equal across all states (and DC)\
 **Alternative Hypothesis** $H_1:$ The 51 mean values are NOT all equal\
 **Alpha** $\alpha=0.05$
 
@@ -538,7 +538,7 @@ Of all the `r nrow(tukeyStatedf)` rows in the Tukey test `r nrow(problem_state_p
 
 ## Question 3b
 **After COVID (from June 2023 to August 2026) is the probability that a price increase will happen independent from metro area, from state?**\
-**price_increases:** a factor which answers if that metro has had any price increases. 0 if price_reduced_share was equal to 0, 1 if it was any higher (denoting that increases did happen).\
+**price_increases:** a factor which answers if that metro has had any price increases. 0 if price_increased_share was equal to 0, 1 if it was any higher (denoting that increases did happen).\
 ```{r}
 quality_housing$price_increases = ifelse(quality_housing$price_increased_share == 0, 0, 1)
 quality_housing[,51] = as.factor(quality_housing[,51])
